@@ -2,7 +2,6 @@ import { Module } from '@nestjs/common';
 import { HttpModule } from '@nestjs/axios';
 import { ConfigService } from '@nestjs/config';
 import {
-  DEV_KEY_APP_LIMITS,
   parseRateLimits,
   RIOT_CLOCK,
   RiotRateLimiter,
@@ -34,11 +33,11 @@ const RIOT_HTTP_TIMEOUT_MS = 10_000;
       provide: RiotRateLimiter,
       inject: [ConfigService, RIOT_CLOCK],
       useFactory: (config: ConfigService, clock: Clock) =>
-        new RiotRateLimiter(
-          parseRateLimits(config.get<string>('RIOT_APP_RATE_LIMITS')) ??
-            DEV_KEY_APP_LIMITS,
+        new RiotRateLimiter({
+          appCaps:
+            parseRateLimits(config.get<string>('RIOT_RATE_LIMIT_CAP')) ?? [],
           clock,
-        ),
+        }),
     },
   ],
   exports: [RiotService],

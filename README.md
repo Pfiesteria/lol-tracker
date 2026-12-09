@@ -34,9 +34,15 @@ Fetching matches from Riot runs as background jobs (BullMQ on Redis, queue
 - Every 30 minutes, accounts not synced within `AUTO_REFRESH_HOURS` are re-synced at
   low priority. Every 15 minutes, matches that failed to download are retried (up to
   5 attempts each).
-- Riot calls go through a rate limiter that follows Riot's rate-limit headers and
-  waits rather than exceeding them, and retries 429s, 5xx errors and timeouts.
-  The limiter is per process, so run a single API instance per Riot key.
+- Riot calls go through a rate limiter that reads the key's limits from Riot's
+  responses and waits rather than exceeding them. It also retries 429s, 5xx errors
+  and timeouts.
+  - Sync jobs use at most 80% of each limit, so account lookups always have room.
+  - The limiter counts calls in this process and corrects its count from the usage
+    Riot reports on each response. Calls made before a restart, or by another
+    process using the key, are taken into account after the next response.
+  - `RIOT_RATE_LIMIT_CAP` sets a lower ceiling, e.g. to leave room for something
+    else using the same key.
 
 ## Prerequisites
 
@@ -76,7 +82,7 @@ pnpm dev:web   # http://localhost:3000
 | `REDIS_URL`           | api          | Redis connection string, for the sync job queue       |
 | `RIOT_API_KEY`        | api          | Riot Games API key                                    |
 | `RIOT_REGION_ROUTING` | api          | Default regional routing for match-v5 (`americas`, …) |
-| `RIOT_APP_RATE_LIMITS`| api          | Starting Riot rate limits (default `20:1,100:120`)    |
+| `RIOT_RATE_LIMIT_CAP` | api          | Optional ceiling on Riot calls per region, e.g. `50:120` |
 | `AUTO_REFRESH_HOURS`  | api          | Re-sync accounts older than this (default `6`, `0` = off) |
 | `PORT`                | api          | API port (default `3001`)                             |
 | `CORS_ORIGIN`         | api          | Allowed browser origin(s), comma-separated            |

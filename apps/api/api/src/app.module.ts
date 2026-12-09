@@ -22,11 +22,11 @@ import { RetryAfterFilter } from './common/retryable-http.exception';
         RIOT_REGION_ROUTING: Joi.string()
           .valid(...REGIONAL_ROUTES)
           .default('americas'),
-        // Starting application rate limits ("requests:seconds" pairs); Riot's
-        // response headers replace them after the first request.
-        RIOT_APP_RATE_LIMITS: Joi.string()
+        // Optional ceiling on Riot usage per region, as "requests:seconds"
+        // pairs (e.g. "50:120"), enforced on top of the key's own limits.
+        RIOT_RATE_LIMIT_CAP: Joi.string()
           .pattern(/^\d+:\d+(,\d+:\d+)*$/)
-          .default('20:1,100:120'),
+          .optional(),
         // Re-sync accounts not synced for this many hours; 0 turns it off.
         AUTO_REFRESH_HOURS: Joi.number().min(0).default(6),
         PORT: Joi.number().default(3001),

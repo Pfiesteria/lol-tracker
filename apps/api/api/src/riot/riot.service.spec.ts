@@ -69,7 +69,10 @@ describe('RiotService', () => {
         {
           provide: RiotRateLimiter,
           useFactory: () =>
-            new RiotRateLimiter([{ count: 100, windowMs: 1_000 }], clock),
+            new RiotRateLimiter({
+              initialAppLimits: [{ count: 100, windowMs: 1_000 }],
+              clock,
+            }),
         },
       ],
     }).compile();
@@ -296,6 +299,69 @@ describe('RiotService', () => {
       await service.getMatchIdsByPuuid('puuid', 'americas');
       expect(clock.sleeps).toHaveLength(1);
       expect(clock.sleeps[0]).toBeGreaterThanOrEqual(10_000);
+    });
+
+    it("adopts Riot's count of requests already made", async () => {
+      // Riot has counted 10 of 10 in the 10s window; this process sent one.
+      http.get.mockReturnValue(
+        ok([], {
+          'x-app-rate-limit': '20:1,10:10',
+          'x-app-rate-limit-count': '1:1,10:10',
+        }),
+      );
+
+      await service.getMatchIdsByPuuid('puuid', 'americas');
+      await service.getMatchIdsByPuuid('puuid', 'americas');
+
+      expect(clock.sleeps).toHaveLength(1);
+      expect(clock.sleeps[0]).toBeGreaterThan(8_000);
+    });
+
+    it('fetches matches as background calls, leaving part of the limit free', async () => {
+      http.get
+        .mockReturnValueOnce(ok([], { 'x-app-rate-limit': '5:10' }))
+        .mockReturnValue(ok([]));
+
+      // Background calls may use 4 of the 5; the fifth waits.
+      for (let i = 0; i < 4; i++) {
+        await service.getMatchIdsByPuuid('puuid', 'americas');
+      }
+      expect(clock.sleeps).toEqual([]);
+
+      await service.getMatchIdsByPuuid('puuid', 'americas');
+      expect(clock.sleeps).toHaveLength(1);
+    });
+
+    it('looks accounts up as interactive calls, which may use the whole limit', async () => {
+      http.get
+        .mockReturnValueOnce(ok(ACCOUNT, { 'x-app-rate-limit': '5:10' }))
+        .mockReturnValueOnce(ok([]))
+        .mockReturnValueOnce(ok([]))
+        .mockReturnValueOnce(ok([]))
+        .mockReturnValueOnce(ok(ACCOUNT));
+
+      await service.getAccountByRiotId('Name', 'NA1', 'americas');
+      for (let i = 0; i < 3; i++) {
+        await service.getMatchIdsByPuuid('puuid', 'americas');
+      }
+      // Four sent: a background call would wait here, a lookup doesn't.
+      await service.getAccountByRiotId('Name', 'NA1', 'americas');
+
+      expect(clock.sleeps).toEqual([]);
+    });
+
+    it('dates each request by when Riot answered it', async () => {
+      // Each request takes Riot 2s to answer.
+      http.get.mockImplementation(() => {
+        clock.t += 2_000;
+        return ok([], { 'x-app-rate-limit': '1:10' });
+      });
+
+      await service.getMatchIdsByPuuid('puuid', 'americas');
+      await service.getMatchIdsByPuuid('puuid', 'americas');
+
+      // 10s window + 0.5s margin, counted from the first answer (t=2s).
+      expect(clock.sleeps).toEqual([10_500]);
     });
 
     it('learns limits from error responses too', async () => {

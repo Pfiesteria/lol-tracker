@@ -19,7 +19,7 @@ class FakeClock implements Clock {
 }
 
 // The limiter pads every window by this much (see WINDOW_MARGIN_MS).
-const MARGIN = 250;
+const MARGIN = 500;
 
 describe('parseRateLimits', () => {
   it("parses Riot's requests:seconds pairs", () => {
@@ -40,7 +40,8 @@ describe('parseRateLimits', () => {
 describe('RiotRateLimiter', () => {
   let clock: FakeClock;
 
-  const limiter = (limits: RateLimit[]) => new RiotRateLimiter(limits, clock);
+  const limiter = (limits: RateLimit[]) =>
+    new RiotRateLimiter({ initialAppLimits: limits, clock });
 
   beforeEach(() => {
     clock = new FakeClock();
@@ -160,5 +161,172 @@ describe('RiotRateLimiter', () => {
     await l.acquire('americas', 'm');
 
     expect(clock.sleeps).toEqual([1_000]);
+  });
+
+  it('dates a request by when Riot answered it', async () => {
+    const l = limiter([{ count: 1, windowMs: 10_000 }]);
+
+    const finish = await l.acquire('americas', 'm');
+    clock.t += 3_000; // Riot took 3s to answer.
+    finish();
+    finish(); // A second call changes nothing.
+    await l.acquire('americas', 'm');
+
+    // The window runs from the answer, not from when it was sent.
+    expect(clock.sleeps).toEqual([10_000 + MARGIN]);
+  });
+
+  it('holds the slot while a request is in flight', async () => {
+    const l = limiter([{ count: 1, windowMs: 10_000 }]);
+    await l.acquire('americas', 'm'); // Not answered yet.
+
+    await expect(
+      l.acquire('americas', 'm', { maxWaitMs: 1_000 }),
+    ).rejects.toBeInstanceOf(RiotRateLimitedError);
+  });
+
+  describe('background calls', () => {
+    const background = { priority: 'background' as const };
+
+    it('use only part of each limit', async () => {
+      const l = limiter([{ count: 10, windowMs: 1_000 }]);
+
+      for (let i = 0; i < 8; i++) await l.acquire('americas', 'm', background);
+      expect(clock.sleeps).toEqual([]);
+
+      await l.acquire('americas', 'm', background);
+      expect(clock.sleeps).toEqual([1_000 + MARGIN]);
+    });
+
+    it('leave the rest of the limit to interactive calls', async () => {
+      const l = limiter([{ count: 10, windowMs: 1_000 }]);
+
+      for (let i = 0; i < 8; i++) {
+        await l.acquire('americas', 'match-by-id', background);
+      }
+      await l.acquire('americas', 'account-by-riot-id');
+      await l.acquire('americas', 'account-by-riot-id');
+      expect(clock.sleeps).toEqual([]);
+
+      // Now the limit is full for everyone.
+      await l.acquire('americas', 'account-by-riot-id');
+      expect(clock.sleeps).toEqual([1_000 + MARGIN]);
+    });
+
+    it('can still send under a limit of one', async () => {
+      const l = limiter([{ count: 1, windowMs: 1_000 }]);
+
+      await l.acquire('americas', 'm', background);
+
+      expect(clock.sleeps).toEqual([]);
+    });
+  });
+
+  describe('configured cap', () => {
+    const capped = (caps: RateLimit[]) =>
+      new RiotRateLimiter({
+        initialAppLimits: [{ count: 100, windowMs: 1_000 }],
+        appCaps: caps,
+        clock,
+      });
+
+    it("is enforced on top of Riot's limits", async () => {
+      const l = capped([{ count: 2, windowMs: 10_000 }]);
+
+      for (let i = 0; i < 3; i++) await l.acquire('americas', 'm');
+
+      expect(clock.sleeps).toEqual([10_000 + MARGIN]);
+    });
+
+    it('stays in force after Riot reports its own limits', async () => {
+      const l = capped([{ count: 2, windowMs: 10_000 }]);
+      l.update('americas', 'm', { appLimit: '500:10' });
+
+      for (let i = 0; i < 3; i++) await l.acquire('americas', 'm');
+
+      expect(clock.sleeps).toEqual([10_000 + MARGIN]);
+    });
+
+    it('applies to each region separately', async () => {
+      const l = capped([{ count: 1, windowMs: 10_000 }]);
+
+      await l.acquire('americas', 'm');
+      await l.acquire('europe', 'm');
+
+      expect(clock.sleeps).toEqual([]);
+    });
+  });
+
+  describe("Riot's usage counts", () => {
+    it('records requests Riot counted that this process did not send', async () => {
+      // E.g. ones sent before the API restarted.
+      const l = limiter([{ count: 10, windowMs: 120_000 }]);
+      await l.acquire('americas', 'm');
+      l.update('americas', 'm', { appCount: '8:120' });
+
+      // Riot has counted 8 of 10, so two more fit.
+      await l.acquire('americas', 'm');
+      await l.acquire('americas', 'm');
+      expect(clock.sleeps).toEqual([]);
+
+      await l.acquire('americas', 'm');
+      expect(clock.sleeps).toEqual([120_000 + MARGIN]);
+    });
+
+    it("doesn't let them fill windows where Riot didn't count them", async () => {
+      const l = limiter([
+        { count: 5, windowMs: 1_000 },
+        { count: 50, windowMs: 120_000 },
+      ]);
+      await l.acquire('americas', 'm');
+      l.update('americas', 'm', { appCount: '1:1,40:120' });
+
+      // The 1s window still has room for four more.
+      for (let i = 0; i < 4; i++) await l.acquire('americas', 'm');
+
+      expect(clock.sleeps).toEqual([]);
+    });
+
+    it('lets them expire within the window Riot counted them in', async () => {
+      const l = limiter([
+        { count: 5, windowMs: 1_000 },
+        { count: 50, windowMs: 120_000 },
+      ]);
+      await l.acquire('americas', 'm');
+      l.update('americas', 'm', { appCount: '1:1,50:120' });
+
+      await l.acquire('americas', 'm');
+
+      expect(clock.sleeps).toHaveLength(1);
+      expect(clock.sleeps[0]).toBeGreaterThan(115_000);
+      expect(clock.sleeps[0]).toBeLessThanOrEqual(120_000 + MARGIN);
+    });
+
+    it('ignores a lower count, since our requests may still be in flight', async () => {
+      const l = limiter([{ count: 3, windowMs: 1_000 }]);
+      await l.acquire('americas', 'm');
+      await l.acquire('americas', 'm');
+      l.update('americas', 'm', { appCount: '1:1' });
+
+      await l.acquire('americas', 'm');
+      expect(clock.sleeps).toEqual([]);
+
+      await l.acquire('americas', 'm');
+      expect(clock.sleeps).toEqual([1_000 + MARGIN]);
+    });
+
+    it('corrects per-method usage too', async () => {
+      const l = limiter([{ count: 100, windowMs: 1_000 }]);
+      l.update('americas', 'match-by-id', {
+        methodLimit: '3:10',
+        methodCount: '3:10',
+      });
+
+      await l.acquire('americas', 'match-ids-by-puuid');
+      expect(clock.sleeps).toEqual([]);
+
+      await l.acquire('americas', 'match-by-id');
+      expect(clock.sleeps).toEqual([10_000 + MARGIN]);
+    });
   });
 });

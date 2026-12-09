@@ -14,7 +14,7 @@ import {
   RiotRateLimitedError,
   RiotRateLimiter,
 } from './rate-limiter';
-import type { Clock } from './rate-limiter';
+import type { CallPriority, Clock } from './rate-limiter';
 import {
   matchIdsSchema,
   riotAccountSchema,
@@ -49,10 +49,11 @@ export type MatchIdsQuery = {
   endTime?: number;
 };
 
-// How long a call may wait for a rate-limit slot. A user is waiting on an
-// account lookup; match fetching runs in background jobs and can wait out a
-// full two-minute window.
-export type CallOptions = { maxWaitMs?: number };
+// A user is waiting on an account lookup, so it may use the whole rate limit
+// but waits at most a few seconds for a slot. Match fetching runs in
+// background jobs: it leaves part of each limit free for lookups, and can
+// wait out a full two-minute window.
+export type CallOptions = { maxWaitMs?: number; priority?: CallPriority };
 const INTERACTIVE_MAX_WAIT_MS = 5_000;
 const BACKGROUND_MAX_WAIT_MS = 180_000;
 
@@ -68,6 +69,7 @@ type RequestSpec<T> = {
   path: string;
   schema: z.ZodType<T>;
   maxWaitMs: number;
+  priority: CallPriority;
   // Message for a failure that isn't otherwise classified.
   failureMessage: string;
   // When set, a 404 becomes a NotFound with this message instead of a 502.
@@ -106,7 +108,10 @@ export class RiotService {
     gameName: string,
     tagLine: string,
     region: string,
-    { maxWaitMs = INTERACTIVE_MAX_WAIT_MS }: CallOptions = {},
+    {
+      maxWaitMs = INTERACTIVE_MAX_WAIT_MS,
+      priority = 'interactive',
+    }: CallOptions = {},
   ): Promise<RiotAccount> {
     const path = `/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(
       gameName.trim(),
@@ -118,6 +123,7 @@ export class RiotService {
       path,
       schema: riotAccountSchema,
       maxWaitMs,
+      priority,
       failureMessage: 'Failed to fetch Riot account',
       notFoundMessage: 'Riot account not found',
     });
@@ -128,7 +134,10 @@ export class RiotService {
     puuid: string,
     regionRouting: string,
     { start = 0, count = 20, startTime, endTime }: MatchIdsQuery = {},
-    { maxWaitMs = BACKGROUND_MAX_WAIT_MS }: CallOptions = {},
+    {
+      maxWaitMs = BACKGROUND_MAX_WAIT_MS,
+      priority = 'background',
+    }: CallOptions = {},
   ): Promise<string[]> {
     const params = new URLSearchParams({
       start: String(start),
@@ -143,6 +152,7 @@ export class RiotService {
       path: `/lol/match/v5/matches/by-puuid/${encodeURIComponent(puuid)}/ids?${params.toString()}`,
       schema: matchIdsSchema,
       maxWaitMs,
+      priority,
       failureMessage: 'Failed to fetch match IDs',
     });
   }
@@ -150,7 +160,10 @@ export class RiotService {
   async getMatchById(
     matchId: string,
     regionRouting: string,
-    { maxWaitMs = BACKGROUND_MAX_WAIT_MS }: CallOptions = {},
+    {
+      maxWaitMs = BACKGROUND_MAX_WAIT_MS,
+      priority = 'background',
+    }: CallOptions = {},
   ): Promise<RiotMatch> {
     return this.get({
       routing: regionRouting,
@@ -158,6 +171,7 @@ export class RiotService {
       path: `/lol/match/v5/matches/${encodeURIComponent(matchId)}`,
       schema: riotMatchSchema,
       maxWaitMs,
+      priority,
       failureMessage: 'Failed to fetch match details',
     });
   }
@@ -170,14 +184,16 @@ export class RiotService {
     const url = `https://${routing}.api.riotgames.com${spec.path}`;
 
     for (let attempt = 1; ; attempt++) {
-      await this.limiter.acquire(routing, method, {
+      const finish = await this.limiter.acquire(routing, method, {
         maxWaitMs: spec.maxWaitMs,
+        priority: spec.priority,
       });
 
       let response: AxiosResponse<unknown>;
       try {
         response = await firstValueFrom(this.http.get<unknown>(url));
       } catch (err) {
+        finish();
         const error = err as AxiosError;
         this.learnLimits(routing, method, error.response);
 
@@ -199,6 +215,7 @@ export class RiotService {
 
         this.throwMapped(error, spec);
       }
+      finish();
 
       this.learnLimits(routing, method, response);
 
@@ -225,6 +242,8 @@ export class RiotService {
     this.limiter.update(routing, method, {
       appLimit: header(response, 'x-app-rate-limit'),
       methodLimit: header(response, 'x-method-rate-limit'),
+      appCount: header(response, 'x-app-rate-limit-count'),
+      methodCount: header(response, 'x-method-rate-limit-count'),
     });
   }
 
