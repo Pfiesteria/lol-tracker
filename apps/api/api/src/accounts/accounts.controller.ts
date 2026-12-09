@@ -3,14 +3,15 @@ import {
   Controller,
   Post,
   Get,
+  HttpCode,
+  HttpStatus,
   Query,
   Param,
   NotFoundException,
-  InternalServerErrorException,
   Logger,
 } from '@nestjs/common';
 import { ApiBody, ApiTags } from '@nestjs/swagger';
-import { ConfigService } from '@nestjs/config';
+import { SkipThrottle, Throttle } from '@nestjs/throttler';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateAccountDto } from './dto/create-account.dto';
 import {
@@ -19,10 +20,13 @@ import {
   MatchesQueryDto,
 } from './dto/matches-query.dto';
 import { RiotService } from '../riot/riot.service';
-import { MatchSyncService } from '../match-sync/match-sync.service';
+import { SyncJobsService } from '../sync-jobs/sync-jobs.service';
+import { RetryableHttpException } from '../common/retryable-http.exception';
 
-// How many matches are synced when an account is looked up or synced.
-const SYNC_COUNT = 10;
+// Routes that cost Riot API calls get a tighter budget than the global one.
+// Every request reaches the API from the Next.js server, so these are shared
+// across all users rather than per client.
+const RIOT_ROUTE_THROTTLE = { default: { limit: 30, ttl: 60_000 } };
 
 @ApiTags('accounts')
 @Controller('accounts')
@@ -31,31 +35,22 @@ export class AccountsController {
 
   constructor(
     private readonly riot: RiotService,
-    private readonly config: ConfigService,
     private readonly prisma: PrismaService,
-    private readonly matchSync: MatchSyncService,
+    private readonly syncJobs: SyncJobsService,
   ) {}
 
-  private requireApiKey(): string {
-    const apiKey = this.config.get<string>('RIOT_API_KEY');
-    if (!apiKey) {
-      // Don't leak configuration details to clients; log server-side instead.
-      this.logger.error('RIOT_API_KEY is not configured');
-      throw new InternalServerErrorException('Server configuration error');
-    }
-    return apiKey;
-  }
-
+  // Looks the Riot ID up right away (so an unknown name is an immediate 404),
+  // saves the account, and queues a sync of its recent matches. The client
+  // follows the sync with `syncJobId`, which is null when the account synced
+  // moments ago or the queue was unavailable.
   @Post()
+  @Throttle(RIOT_ROUTE_THROTTLE)
   @ApiBody({ type: CreateAccountDto })
   async createAccount(@Body() body: CreateAccountDto) {
-    const apiKey = this.requireApiKey();
-
     const account = await this.riot.getAccountByRiotId(
       body.gameName,
       body.tagLine,
       body.region,
-      apiKey,
     );
 
     // Persist the account, updating the existing record if it already exists.
@@ -74,32 +69,59 @@ export class AccountsController {
       },
     });
 
-    // Load the most recent matches as soon as an account is looked up. A sync
-    // failure (e.g. a Riot rate limit) shouldn't fail the lookup itself: the
-    // account is saved, and the dashboard's Sync button can retry.
+    // Failing to queue the sync shouldn't fail the lookup: the account is
+    // saved, and the dashboard's Sync button can retry.
+    let syncJobId: string | null = null;
     try {
-      await this.matchSync.syncRecentMatches(saved, { count: SYNC_COUNT });
+      ({ jobId: syncJobId } = await this.syncJobs.requestSync(
+        saved.id,
+        saved.lastSyncedAt,
+      ));
     } catch (err) {
-      this.logger.warn(
-        `Initial sync failed for account ${saved.id}: ${
+      this.logger.error(
+        `Could not queue a sync for account ${saved.id}: ${
           err instanceof Error ? err.message : String(err)
         }`,
       );
     }
 
-    return saved;
+    return { ...saved, syncJobId };
   }
 
+  // Queues a sync of the account's newest matches and returns its job ID.
+  // If one is already queued or running, that job is returned instead.
   @Post(':id/sync')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Throttle(RIOT_ROUTE_THROTTLE)
   async syncAccount(@Param('id') id: string) {
     const account = await this.prisma.riotAccount.findUnique({
       where: { id },
-      select: { id: true, puuid: true, region: true },
+      select: { id: true, lastSyncedAt: true },
     });
 
     if (!account) throw new NotFoundException('Account not found');
 
-    return this.matchSync.syncRecentMatches(account, { count: SYNC_COUNT });
+    const request = await this.syncJobs.requestSync(
+      account.id,
+      account.lastSyncedAt,
+    );
+    if (request.jobId === null) {
+      const ago = Math.floor(request.sinceLastSyncMs / 1000);
+      const wait = Math.ceil(request.retryAfterMs / 1000);
+      throw new RetryableHttpException(
+        `Synced ${ago}s ago; try again in ${wait}s`,
+        request.retryAfterMs,
+      );
+    }
+
+    return { jobId: request.jobId };
+  }
+
+  // Status of one of the account's sync jobs, for clients to poll.
+  @Get(':id/jobs/:jobId')
+  @SkipThrottle()
+  async getJob(@Param('id') id: string, @Param('jobId') jobId: string) {
+    return this.syncJobs.getStatus(id, jobId);
   }
 
   @Get(':id')
@@ -112,6 +134,7 @@ export class AccountsController {
         gameName: true,
         tagLine: true,
         region: true,
+        lastSyncedAt: true,
         createdAt: true,
         updatedAt: true,
       },
@@ -119,7 +142,10 @@ export class AccountsController {
 
     if (!account) throw new NotFoundException('Account not found');
 
-    return account;
+    // Lets the dashboard pick up a sync that is already running.
+    const activeSyncJobId = await this.syncJobs.activeSyncJobId(id);
+
+    return { ...account, activeSyncJobId };
   }
 
   @Get(':id/stats')
@@ -341,41 +367,33 @@ export class AccountsController {
     };
   }
 
-  // Returns the next page of matches older than the `before` cursor.
-  // Riot is asked for the IDs in that window first, so a gap in what the
-  // database holds (e.g. games played between syncs) is filled before reading.
-  // Matches already stored are not downloaded again.
+  // Queues a fetch of the `limit` matches played before the `before` cursor
+  // (the gameStartAt of the oldest match the client has). Riot is asked for
+  // the IDs in that window, so gaps in what the database holds (e.g. games
+  // played between syncs) are filled; stored matches aren't downloaded again.
+  // When the job completes, the client reads the page with
+  // `GET :id/matches?before=`; a result with `matchCountFetched === limit`
+  // means there is likely more history to load.
   @Post(':id/matches/load-more')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Throttle(RIOT_ROUTE_THROTTLE)
   async loadMoreMatches(
     @Param('id') id: string,
     @Query() query: LoadMoreMatchesQueryDto,
   ) {
     const account = await this.prisma.riotAccount.findUnique({
       where: { id },
-      select: { id: true, puuid: true, region: true },
+      select: { id: true },
     });
 
     if (!account) throw new NotFoundException('Account not found');
 
-    const take = query.limit ?? DEFAULT_PAGE_SIZE;
-    const before = query.before ? new Date(query.before) : undefined;
+    const jobId = await this.syncJobs.enqueueBackfill(
+      id,
+      query.limit ?? DEFAULT_PAGE_SIZE,
+      query.before ? Math.floor(new Date(query.before).getTime() / 1000) : null,
+    );
 
-    const sync = await this.matchSync.syncRecentMatches(account, {
-      count: take,
-      endTime: before ? Math.floor(before.getTime() / 1000) : undefined,
-    });
-
-    const [total, matches] = await Promise.all([
-      this.prisma.matchParticipant.count({ where: { riotAccId: id } }),
-      this.readMatchesPage(id, { take, before }),
-    ]);
-
-    return {
-      accountId: id,
-      total,
-      matches,
-      // A full page back from Riot means there is likely more history to load.
-      hasMore: sync.matchCountFetched === take,
-    };
+    return { jobId };
   }
 }

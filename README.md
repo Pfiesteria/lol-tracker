@@ -18,6 +18,26 @@ A pnpm monorepo:
 The web app proxies `/api/*` to the API via a Next.js rewrite (`apps/web/next.config.ts`),
 so the browser only ever talks to the Next.js origin.
 
+### Match syncing
+
+Fetching matches from Riot runs as background jobs (BullMQ on Redis, queue
+`account-sync`), inside the API process:
+
+- `POST /accounts` looks the Riot ID up right away, saves the account and queues a
+  sync, returning its `syncJobId`. `POST /accounts/:id/sync` and
+  `POST /accounts/:id/matches/load-more` return `202 { jobId }`.
+- Clients poll `GET /accounts/:id/jobs/:jobId` until the job is `completed` or
+  `failed`, then read matches as usual.
+- One sync per account is queued at a time (asking again returns the same job), and
+  an account can't be synced again within 2 minutes of the last sync (`429` with
+  `Retry-After`).
+- Every 30 minutes, accounts not synced within `AUTO_REFRESH_HOURS` are re-synced at
+  low priority. Every 15 minutes, matches that failed to download are retried (up to
+  5 attempts each).
+- Riot calls go through a rate limiter that follows Riot's rate-limit headers and
+  waits rather than exceeding them, and retries 429s, 5xx errors and timeouts.
+  The limiter is per process, so run a single API instance per Riot key.
+
 ## Prerequisites
 
 - Node.js 20+
@@ -53,8 +73,11 @@ pnpm dev:web   # http://localhost:3000
 | Variable              | Used by      | Description                                            |
 | --------------------- | ------------ | ----------------------------------------------------- |
 | `DATABASE_URL`        | api, db      | Postgres connection string                            |
+| `REDIS_URL`           | api          | Redis connection string, for the sync job queue       |
 | `RIOT_API_KEY`        | api          | Riot Games API key                                    |
 | `RIOT_REGION_ROUTING` | api          | Default regional routing for match-v5 (`americas`, …) |
+| `RIOT_APP_RATE_LIMITS`| api          | Starting Riot rate limits (default `20:1,100:120`)    |
+| `AUTO_REFRESH_HOURS`  | api          | Re-sync accounts older than this (default `6`, `0` = off) |
 | `PORT`                | api          | API port (default `3001`)                             |
 | `CORS_ORIGIN`         | api          | Allowed browser origin(s), comma-separated            |
 | `NODE_ENV`            | api          | `development` \| `production` \| `test`               |
@@ -62,7 +85,7 @@ pnpm dev:web   # http://localhost:3000
 | `POSTGRES_*`          | infra        | Postgres credentials for docker-compose               |
 
 The API validates required variables at startup (`apps/api/api/src/app.module.ts`)
-and will refuse to boot if `DATABASE_URL` or `RIOT_API_KEY` is missing.
+and will refuse to boot if `DATABASE_URL`, `REDIS_URL` or `RIOT_API_KEY` is missing.
 
 ## Common scripts (run from the repo root)
 
@@ -80,5 +103,5 @@ CI (`.github/workflows/ci.yml`) runs `db:generate`, `typecheck`, `lint`, `test` 
 
 ## Roadmap
 
-- A background worker (`apps/worker`, backed by the Redis service in
-  `infra/docker-compose.yml`) to move match ingestion out of the request path.
+- Run the sync worker as its own process (`apps/worker`), with a Redis-backed
+  rate limiter shared between processes.

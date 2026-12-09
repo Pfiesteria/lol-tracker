@@ -1,14 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
-  RiotAccount,
+  isAbortError,
+  AccountDetails,
   AccountStats,
   ChampionsResponse,
   MatchesResponse,
   MatchDetails,
+  SyncResult,
 } from "@/lib/api";
 import {
   ChampionMetadata,
@@ -21,7 +23,7 @@ const RECENT_MATCHES_LIMIT = 10;
 
 //States for loading, syncing, error, stats, and champion data.
 export default function DashboardClient({ accountId }: { accountId: string }) {
-  const [account, setAccount] = useState<RiotAccount | null>(null);
+  const [account, setAccount] = useState<AccountDetails | null>(null);
   const [stats, setStats] = useState<AccountStats | null>(null);
   const [champs, setChamps] = useState<ChampionsResponse | null>(null);
   const [matches, setMatches] = useState<MatchesResponse | null>(null);
@@ -47,22 +49,28 @@ export default function DashboardClient({ accountId }: { accountId: string }) {
   );
   // DataDragon versions, newest first; used to pick each match's item icon set.
   const [ddragonVersions, setDdragonVersions] = useState<string[] | null>(null);
+  // Re-renders "Updated X ago" as time passes.
+  const [now, setNow] = useState(() => Date.now());
 
+  // Stops polling sync jobs when the page goes away.
+  const pollAbort = useRef<AbortController | null>(null);
+  // The sync job being followed, so it isn't polled twice.
+  const followedJob = useRef<string | null>(null);
 
   /*
-    * Loads stats, champion data, and recent matches.
+    * Loads the account, stats, champion data, and recent matches. A quiet
+    * reload (after a sync) keeps what's shown until the new data arrives.
   */
-  async function load() {
+  async function load({ quiet = false } = {}) {
     setError(null);
-    setLoading(true);
+    if (!quiet) setLoading(true);
 
-    // Load stats and champions together
     try {
       const [a, s, c, m] = await Promise.all([
         api.getAccount(accountId),
         api.getStats(accountId),
         api.getChampions(accountId),
-        api.getMatches(accountId, RECENT_MATCHES_LIMIT, 0),
+        api.getMatches(accountId, { limit: RECENT_MATCHES_LIMIT }),
       ]);
       setAccount(a);
       setStats(s);
@@ -70,21 +78,57 @@ export default function DashboardClient({ accountId }: { accountId: string }) {
       setMatches(m);
       // A full first page suggests Riot likely has older matches to load.
       setHasMore(m.matches.length >= RECENT_MATCHES_LIMIT);
+
+      // E.g. the first sync of an account that was just looked up.
+      if (a.activeSyncJobId) void followSync(a.activeSyncJobId);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unknown error");
-      setAccount(null);
-      setStats(null);
-      setChamps(null);
-      setMatches(null);
+      if (!quiet) {
+        setAccount(null);
+        setStats(null);
+        setChamps(null);
+        setMatches(null);
+      }
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
+    }
+  }
+
+  // Shows "Syncing…" until the sync job finishes, then reloads the page data.
+  async function followSync(jobId: string) {
+    if (followedJob.current === jobId) return;
+    followedJob.current = jobId;
+    setSyncing(true);
+
+    try {
+      await api.waitForJob(accountId, jobId, {
+        signal: pollAbort.current?.signal,
+      });
+      followedJob.current = null;
+      await load({ quiet: true });
+    } catch (err) {
+      if (isAbortError(err)) return;
+      setError(err instanceof Error ? err.message : "Sync failed");
+    } finally {
+      if (followedJob.current === jobId) followedJob.current = null;
+      if (followedJob.current === null) setSyncing(false);
     }
   }
 
   useEffect(() => {
+    const controller = new AbortController();
+    pollAbort.current = controller;
+    followedJob.current = null;
     void load();
+
+    return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountId]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -183,11 +227,21 @@ export default function DashboardClient({ accountId }: { accountId: string }) {
     try {
       // Cursor: the start time of the oldest match shown (matchRows is newest first).
       const oldest = matchRows[matchRows.length - 1]?.gameStartAt ?? undefined;
-      const next = await api.loadMoreMatches(
+
+      // Riot is asked for the games before the cursor in a background job;
+      // once it finishes they're read from the database.
+      const { jobId } = await api.loadMoreMatches(
         accountId,
         RECENT_MATCHES_LIMIT,
         oldest,
       );
+      const result = await api.waitForJob<SyncResult | null>(accountId, jobId, {
+        signal: pollAbort.current?.signal,
+      });
+      const next = await api.getMatches(accountId, {
+        limit: RECENT_MATCHES_LIMIT,
+        before: oldest,
+      });
 
       // Append only matches we don't already have (guards against overlap).
       const existingIds = new Set(matches.matches.map((m) => m.matchId));
@@ -198,7 +252,8 @@ export default function DashboardClient({ accountId }: { accountId: string }) {
         total: next.total,
         matches: [...matches.matches, ...fresh],
       });
-      setHasMore(next.hasMore);
+      // A full page back from Riot means there is likely more history.
+      setHasMore(result?.matchCountFetched === RECENT_MATCHES_LIMIT);
 
       // Newly stored older games change the win rate and champion table too.
       const [s, c] = await Promise.all([
@@ -208,6 +263,7 @@ export default function DashboardClient({ accountId }: { accountId: string }) {
       setStats(s);
       setChamps(c);
     } catch (err) {
+      if (isAbortError(err)) return;
       setError(err instanceof Error ? err.message : "Unknown error");
     } finally {
       setLoadingMore(false);
@@ -215,17 +271,19 @@ export default function DashboardClient({ accountId }: { accountId: string }) {
   }
 
   async function onSync() {
-    setError(null);  
+    setError(null);
     setSyncing(true);
 
+    let jobId: string;
     try {
-      await api.syncAccount(accountId);
-      await load();
+      ({ jobId } = await api.syncAccount(accountId));
     } catch (err) {
+      // E.g. "Synced 40s ago; try again in 80s".
       setError(err instanceof Error ? err.message : "Unknown error");
-    } finally {
       setSyncing(false);
+      return;
     }
+    await followSync(jobId);
   }
   //Gets current account name
   const dashboardTitle = account?.gameName
@@ -241,6 +299,15 @@ export default function DashboardClient({ accountId }: { accountId: string }) {
       <div className="flex items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold">{dashboardTitle}</h1>
         <div className="flex items-center gap-2">
+          {account && (
+            <span className="text-xs text-neutral-600">
+              {syncing
+                ? "Fetching new matches…"
+                : account.lastSyncedAt
+                  ? `Updated ${formatTimeAgo(account.lastSyncedAt, now)}`
+                  : "Not synced yet"}
+            </span>
+          )}
           <Link href="/" className="rounded-md bg-blue-500 border px-4 py-2 text-sm">
             Return to Home
           </Link>
@@ -472,6 +539,17 @@ export default function DashboardClient({ accountId }: { accountId: string }) {
       )}
     </main>
   );
+}
+
+// "just now", "5 min ago", "3 h ago", "2 days ago".
+function formatTimeAgo(iso: string, now: number): string {
+  const minutes = Math.floor((now - new Date(iso).getTime()) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.floor(hours / 24);
+  return `${days} ${days === 1 ? "day" : "days"} ago`;
 }
 
 function toPossessive(name: string): string {

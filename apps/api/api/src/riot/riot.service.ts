@@ -1,39 +1,26 @@
-import { Injectable, Logger, HttpException, HttpStatus } from '@nestjs/common';
+import {
+  HttpException,
+  HttpStatus,
+  Inject,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
-import { AxiosError } from 'axios';
+import type { AxiosError, AxiosResponse } from 'axios';
 import { firstValueFrom } from 'rxjs';
-
-//Riot api response structure
-type RiotAccountResponse = {
-  puuid: string;
-  gameName: string;
-  tagLine: string;
-};
-
-//Riot api response structure for match details
-export type RiotMatchV5 = {
-  metadata?: {
-    matchId?: string;
-    participants?: string[];
-  };
-  info?: {
-    gameStartTimestamp?: number;
-    gameDuration?: number;
-    queueId?: number;
-    gameVersion?: string;
-    participants?: Array<{
-      puuid?: string;
-      championId?: number;
-      teamId?: number;
-      win?: boolean;
-      kills?: number;
-      deaths?: number;
-      assists?: number;
-      lane?: string;
-      role?: string;
-    }>;
-  };
-};
+import { z } from 'zod';
+import {
+  RIOT_CLOCK,
+  RiotRateLimitedError,
+  RiotRateLimiter,
+} from './rate-limiter';
+import type { Clock } from './rate-limiter';
+import {
+  matchIdsSchema,
+  riotAccountSchema,
+  riotMatchSchema,
+} from './riot.schemas';
+import type { RiotAccount, RiotMatch } from './riot.schemas';
 
 // Regional routing values used by account-v1 and match-v5 endpoints.
 // This is what an account's `region` is validated against (see CreateAccountDto).
@@ -56,141 +43,240 @@ export type MatchIdsQuery = {
   start?: number;
   // How many IDs to return (Riot allows up to 100).
   count?: number;
+  // Only matches played at or after this time, in epoch seconds.
+  startTime?: number;
   // Only matches played at or before this time, in epoch seconds.
   endTime?: number;
 };
+
+// How long a call may wait for a rate-limit slot. A user is waiting on an
+// account lookup; match fetching runs in background jobs and can wait out a
+// full two-minute window.
+export type CallOptions = { maxWaitMs?: number };
+const INTERACTIVE_MAX_WAIT_MS = 5_000;
+const BACKGROUND_MAX_WAIT_MS = 180_000;
+
+// Each request is tried at most this many times. Rate limits (429), server
+// errors (5xx), timeouts and network errors are retried; other errors aren't.
+const MAX_ATTEMPTS = 3;
+const BACKOFF_BASE_MS = 500;
+
+type RequestSpec<T> = {
+  routing: string;
+  // Rate-limit bucket name for the endpoint.
+  method: string;
+  path: string;
+  schema: z.ZodType<T>;
+  maxWaitMs: number;
+  // Message for a failure that isn't otherwise classified.
+  failureMessage: string;
+  // When set, a 404 becomes a NotFound with this message instead of a 502.
+  notFoundMessage?: string;
+};
+
+function header(response: AxiosResponse | undefined, name: string) {
+  const value: unknown = response?.headers?.[name];
+  return typeof value === 'string' ? value : undefined;
+}
+
+function isTimeout(error: AxiosError): boolean {
+  return (
+    !error.response &&
+    (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT')
+  );
+}
+
+// Errors worth retrying: server errors, timeouts and dropped connections.
+function isTransient(error: AxiosError): boolean {
+  const status = error.response?.status;
+  return status === undefined || status >= 500;
+}
 
 @Injectable()
 export class RiotService {
   private readonly logger = new Logger(RiotService.name);
 
-  constructor(private readonly http: HttpService) {}
-
-  // Maps an Axios failure from the Riot API to a meaningful HttpException.
-  // Handles auth (403) and rate-limit (429) explicitly; everything else is a 502.
-  private toRiotHttpException(err: unknown, fallbackMessage: string): never {
-    const error = err as AxiosError;
-    const status = error.response?.status;
-
-    // No response at all because the request hit the HttpModule timeout.
-    if (
-      !error.response &&
-      (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT')
-    ) {
-      this.logger.warn(`${fallbackMessage} (timed out)`);
-      throw new HttpException(
-        `${fallbackMessage}: Riot API timed out`,
-        HttpStatus.GATEWAY_TIMEOUT,
-      );
-    }
-
-    if (status === 403) {
-      throw new HttpException(
-        'Invalid or expired Riot API key',
-        HttpStatus.FORBIDDEN,
-      );
-    }
-
-    if (status === 429) {
-      const header = error.response?.headers?.['retry-after'] as
-        | string
-        | number
-        | undefined;
-      const retryAfter = header != null ? String(header) : undefined;
-      this.logger.warn(
-        `Riot API rate limit hit (retry-after=${retryAfter ?? 'n/a'})`,
-      );
-      throw new HttpException(
-        `Riot API rate limit exceeded${retryAfter ? `, retry after ${retryAfter}s` : ''}`,
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-
-    this.logger.warn(`${fallbackMessage} (status=${status ?? 'unknown'})`);
-    throw new HttpException(fallbackMessage, HttpStatus.BAD_GATEWAY);
-  }
+  constructor(
+    private readonly http: HttpService,
+    private readonly limiter: RiotRateLimiter,
+    @Inject(RIOT_CLOCK) private readonly clock: Clock,
+  ) {}
 
   async getAccountByRiotId(
     gameName: string,
     tagLine: string,
     region: string,
-    apiKey: string,
-  ): Promise<RiotAccountResponse> {
-    const safeGameName = gameName.trim();
-    const safeTagLine = tagLine.trim().toLowerCase();
+    { maxWaitMs = INTERACTIVE_MAX_WAIT_MS }: CallOptions = {},
+  ): Promise<RiotAccount> {
+    const path = `/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(
+      gameName.trim(),
+    )}/${encodeURIComponent(tagLine.trim().toLowerCase())}`;
 
-    const regionalRouting = toRegionalRouting(region);
-
-    const url = `https://${regionalRouting}.api.riotgames.com/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(
-      safeGameName,
-    )}/${encodeURIComponent(safeTagLine)}`;
-
-    try {
-      const response = await firstValueFrom(
-        this.http.get<RiotAccountResponse>(url, {
-          headers: { 'X-Riot-Token': apiKey },
-        }),
-      );
-
-      return response.data;
-    } catch (err) {
-      const status = (err as AxiosError).response?.status;
-      if (status === 404) {
-        throw new HttpException('Riot account not found', HttpStatus.NOT_FOUND);
-      }
-      this.toRiotHttpException(err, 'Failed to fetch Riot account');
-    }
+    return this.get({
+      routing: toRegionalRouting(region),
+      method: 'account-by-riot-id',
+      path,
+      schema: riotAccountSchema,
+      maxWaitMs,
+      failureMessage: 'Failed to fetch Riot account',
+      notFoundMessage: 'Riot account not found',
+    });
   }
 
   //Gets match IDs for the account with the given puuid, newest first.
   async getMatchIdsByPuuid(
     puuid: string,
     regionRouting: string,
-    apiKey: string,
-    { start = 0, count = 20, endTime }: MatchIdsQuery = {},
+    { start = 0, count = 20, startTime, endTime }: MatchIdsQuery = {},
+    { maxWaitMs = BACKGROUND_MAX_WAIT_MS }: CallOptions = {},
   ): Promise<string[]> {
     const params = new URLSearchParams({
       start: String(start),
       count: String(count),
     });
+    if (startTime !== undefined) params.set('startTime', String(startTime));
     if (endTime !== undefined) params.set('endTime', String(endTime));
 
-    const url = `https://${regionRouting}.api.riotgames.com/lol/match/v5/matches/by-puuid/${encodeURIComponent(
-      puuid,
-    )}/ids?${params.toString()}`;
-
-    try {
-      const response = await firstValueFrom(
-        this.http.get<string[]>(url, {
-          headers: {
-            'X-Riot-Token': apiKey,
-          },
-        }),
-      );
-      return response.data;
-    } catch (err) {
-      this.toRiotHttpException(err, 'Failed to fetch match IDs');
-    }
+    return this.get({
+      routing: regionRouting,
+      method: 'match-ids-by-puuid',
+      path: `/lol/match/v5/matches/by-puuid/${encodeURIComponent(puuid)}/ids?${params.toString()}`,
+      schema: matchIdsSchema,
+      maxWaitMs,
+      failureMessage: 'Failed to fetch match IDs',
+    });
   }
 
   async getMatchById(
     matchId: string,
     regionRouting: string,
-    apiKey: string,
-  ): Promise<RiotMatchV5> {
-    const url = `https://${regionRouting}.api.riotgames.com/lol/match/v5/matches/${encodeURIComponent(
-      matchId,
-    )}`;
+    { maxWaitMs = BACKGROUND_MAX_WAIT_MS }: CallOptions = {},
+  ): Promise<RiotMatch> {
+    return this.get({
+      routing: regionRouting,
+      method: 'match-by-id',
+      path: `/lol/match/v5/matches/${encodeURIComponent(matchId)}`,
+      schema: riotMatchSchema,
+      maxWaitMs,
+      failureMessage: 'Failed to fetch match details',
+    });
+  }
 
-    try {
-      const response = await firstValueFrom(
-        this.http.get<RiotMatchV5>(url, {
-          headers: { 'X-Riot-Token': apiKey },
-        }),
-      );
-      return response.data;
-    } catch (err) {
-      this.toRiotHttpException(err, 'Failed to fetch match details');
+  // Sends one GET through the rate limiter, retrying what's worth retrying,
+  // and validates the response body. The API key and timeout come from the
+  // HttpModule configuration (see RiotModule).
+  private async get<T>(spec: RequestSpec<T>): Promise<T> {
+    const { routing, method } = spec;
+    const url = `https://${routing}.api.riotgames.com${spec.path}`;
+
+    for (let attempt = 1; ; attempt++) {
+      await this.limiter.acquire(routing, method, {
+        maxWaitMs: spec.maxWaitMs,
+      });
+
+      let response: AxiosResponse<unknown>;
+      try {
+        response = await firstValueFrom(this.http.get<unknown>(url));
+      } catch (err) {
+        const error = err as AxiosError;
+        this.learnLimits(routing, method, error.response);
+
+        if (error.response?.status === 429) {
+          const retryAfterMs = this.penalize(routing, method, error.response);
+          // The next acquire() waits out the penalty, within maxWaitMs.
+          if (attempt < MAX_ATTEMPTS) continue;
+          throw new RiotRateLimitedError(retryAfterMs ?? 1_000);
+        }
+
+        if (isTransient(error) && attempt < MAX_ATTEMPTS) {
+          const delay = BACKOFF_BASE_MS * 2 ** (attempt - 1);
+          this.logger.warn(
+            `${spec.failureMessage} (${error.response?.status ?? error.code ?? 'network error'}); retry ${attempt}/${MAX_ATTEMPTS - 1} in ${delay}ms`,
+          );
+          await this.clock.sleep(delay);
+          continue;
+        }
+
+        this.throwMapped(error, spec);
+      }
+
+      this.learnLimits(routing, method, response);
+
+      const parsed = spec.schema.safeParse(response.data);
+      if (!parsed.success) {
+        this.logger.warn(
+          `Unexpected ${method} response from Riot: ${z.prettifyError(parsed.error)}`,
+        );
+        throw new HttpException(
+          'Unexpected response from the Riot API',
+          HttpStatus.BAD_GATEWAY,
+        );
+      }
+      return parsed.data;
     }
+  }
+
+  private learnLimits(
+    routing: string,
+    method: string,
+    response: AxiosResponse | undefined,
+  ) {
+    if (!response) return;
+    this.limiter.update(routing, method, {
+      appLimit: header(response, 'x-app-rate-limit'),
+      methodLimit: header(response, 'x-method-rate-limit'),
+    });
+  }
+
+  // Records a 429 with the limiter. Returns how long Riot asked us to wait.
+  private penalize(
+    routing: string,
+    method: string,
+    response: AxiosResponse,
+  ): number | undefined {
+    const retryAfterSec = Number(header(response, 'retry-after'));
+    const retryAfterMs =
+      Number.isFinite(retryAfterSec) && retryAfterSec >= 0
+        ? retryAfterSec * 1000
+        : undefined;
+    this.limiter.penalize(
+      routing,
+      method,
+      header(response, 'x-rate-limit-type'),
+      retryAfterMs,
+    );
+    return retryAfterMs;
+  }
+
+  // Maps a final Riot failure to an HttpException.
+  private throwMapped(error: AxiosError, spec: RequestSpec<unknown>): never {
+    const status = error.response?.status;
+
+    if (status === 404 && spec.notFoundMessage) {
+      throw new HttpException(spec.notFoundMessage, HttpStatus.NOT_FOUND);
+    }
+
+    // 401 means Riot doesn't recognise the key at all, 403 that it's expired
+    // or not allowed. Either way every request will fail until it's replaced.
+    if (status === 401 || status === 403) {
+      this.logger.error(`Riot rejected the API key (status=${status})`);
+      throw new HttpException(
+        'Invalid or expired Riot API key',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+
+    if (isTimeout(error)) {
+      this.logger.warn(`${spec.failureMessage} (timed out)`);
+      throw new HttpException(
+        `${spec.failureMessage}: Riot API timed out`,
+        HttpStatus.GATEWAY_TIMEOUT,
+      );
+    }
+
+    this.logger.warn(
+      `${spec.failureMessage} (status=${status ?? error.code ?? 'unknown'})`,
+    );
+    throw new HttpException(spec.failureMessage, HttpStatus.BAD_GATEWAY);
   }
 }

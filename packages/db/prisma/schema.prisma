@@ -8,13 +8,16 @@ datasource db {
 }
 
 model RiotAccount {
-  id        String   @id @default(cuid())
-  puuid     String   @unique
-  gameName  String
-  tagLine   String
-  region    String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id           String    @id @default(cuid())
+  puuid        String    @unique
+  gameName     String
+  tagLine      String
+  region       String
+  // When the last full sync of the account's newest matches finished
+  // successfully. Drives the sync cooldown, incremental syncs and auto-refresh.
+  lastSyncedAt DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
 
   participants MatchParticipant[]
 }
@@ -31,6 +34,8 @@ model Match {
   firstSeenAt DateTime          @default(now())
   ingestedAt  DateTime?
   lastError   String?
+  // Failed ingest attempts; the retry job gives up after a few.
+  ingestAttempts Int @default(0)
 
   // Optional so a row can be inserted before full details are ingested.
   // `status` gates reads: only INGESTED matches are guaranteed to have these set.
@@ -44,6 +49,9 @@ model Match {
   updatedAt   DateTime @updatedAt
 
   participants MatchParticipant[]
+
+  // The retry job looks up FAILED matches.
+  @@index([status])
 }
 
 model MatchParticipant {

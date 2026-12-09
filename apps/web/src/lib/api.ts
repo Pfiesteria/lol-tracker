@@ -10,9 +10,18 @@ export type RiotAccount = {
   gameName: string;
   tagLine: string;
   region: string;
+  // When the newest matches were last fetched from Riot; null until the first sync.
+  lastSyncedAt: string | null;
   createdAt: string;
   updatedAt: string;
 };
+
+// POST /accounts: the saved account plus the sync queued for it. The job ID
+// is null when the account synced moments ago.
+export type CreatedAccount = RiotAccount & { syncJobId: string | null };
+
+// GET /accounts/:id: the account plus the sync queued or running for it, if any.
+export type AccountDetails = RiotAccount & { activeSyncJobId: string | null };
 
 export type AccountStats = {
   accountId: string;
@@ -62,14 +71,14 @@ export type MatchesResponse = {
   matches: MatchSummary[];
 };
 
-export type LoadMoreResponse = {
-  accountId: string;
-  // How many matches the database holds for the account after loading.
-  total: number;
-  matches: MatchSummary[];
-  hasMore: boolean;
+export type MatchesQuery = {
+  limit?: number;
+  offset?: number;
+  // Only matches that started before this time (ISO 8601).
+  before?: string;
 };
 
+// What a sync or Load more job returns when it completes.
 export type SyncResult = {
   puuid: string;
   matchCountFetched: number;
@@ -78,6 +87,18 @@ export type SyncResult = {
   skippedMatches: number;
   failedMatches: number;
   participantsProcessed: number;
+};
+
+// The answer to a request that queued a background job.
+export type JobAccepted = { jobId: string };
+
+export type JobStatus = {
+  jobId: string;
+  kind: string;
+  state: "queued" | "running" | "completed" | "failed";
+  result: unknown;
+  // Why the last attempt failed; set while a failed attempt waits to be retried too.
+  error: string | null;
 };
 
 export type MatchDetails = {
@@ -124,20 +145,83 @@ async function readErrorMessage(res: Response): Promise<string> {
   return fallback;
 }
 
+// True for the error a fetch or wait throws when its AbortSignal fires.
+export function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    function onAbort() {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function getJob(accountId: string, jobId: string, signal?: AbortSignal) {
+  return apiFetch<JobStatus>(
+    `/accounts/${accountId}/jobs/${encodeURIComponent(jobId)}`,
+    { signal },
+  );
+}
+
+export type WaitOptions = {
+  intervalMs?: number;
+  timeoutMs?: number;
+  // Stops waiting, e.g. when the page unmounts; the wait rejects with an AbortError.
+  signal?: AbortSignal;
+};
+
+// Polls a job until it finishes. Resolves with its result, or rejects with
+// the job's error if it failed for good. A failed attempt that will be
+// retried keeps the job queued, so waiting continues through retries.
+async function waitForJob<T = unknown>(
+  accountId: string,
+  jobId: string,
+  { intervalMs = 1_000, timeoutMs = 180_000, signal }: WaitOptions = {},
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+
+  for (;;) {
+    const job = await getJob(accountId, jobId, signal);
+    if (job.state === "completed") return job.result as T;
+    if (job.state === "failed") throw new Error(job.error ?? "Sync failed");
+    if (Date.now() + intervalMs > deadline) {
+      throw new Error(
+        "Syncing is taking longer than expected. Refresh the page in a minute.",
+      );
+    }
+    await sleep(intervalMs, signal);
+  }
+}
+
 export const api = {
+  // Looks up a Riot ID and starts syncing its matches in the background.
   createAccount(body: CreateAccountBody) {
-    return apiFetch<RiotAccount>("/accounts", {
+    return apiFetch<CreatedAccount>("/accounts", {
       method: "POST",
       body: JSON.stringify(body),
     });
   },
 
   getAccount(accountId: string) {
-    return apiFetch<RiotAccount>(`/accounts/${accountId}`);
+    return apiFetch<AccountDetails>(`/accounts/${accountId}`);
   },
 
+  // Queues a sync of the newest matches. Fails with a "try again in" message
+  // if the account synced within the last two minutes.
   syncAccount(accountId: string) {
-    return apiFetch<SyncResult>(`/accounts/${accountId}/sync`, {
+    return apiFetch<JobAccepted>(`/accounts/${accountId}/sync`, {
       method: "POST",
     });
   },
@@ -150,11 +234,10 @@ export const api = {
     return apiFetch<ChampionsResponse>(`/accounts/${accountId}/champions`);
   },
 
-  getMatches(accountId: string, limit = 10, offset = 0) {
-    const params = new URLSearchParams({
-      limit: String(limit),
-      offset: String(offset),
-    });
+  getMatches(accountId: string, { limit = 10, offset, before }: MatchesQuery = {}) {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (offset !== undefined) params.set("offset", String(offset));
+    if (before) params.set("before", before);
     return apiFetch<MatchesResponse>(
       `/accounts/${accountId}/matches?${params.toString()}`,
     );
@@ -167,14 +250,18 @@ export const api = {
     );
   },
 
-  // Loads the next page of matches older than `before` (the gameStartAt of the
-  // oldest match already shown), pulling any missing ones from Riot first.
+  // Queues a fetch from Riot of the `limit` matches before `before` (the
+  // gameStartAt of the oldest match already shown). When the job completes,
+  // read them with getMatches(..., { before }).
   loadMoreMatches(accountId: string, limit = 10, before?: string) {
     const params = new URLSearchParams({ limit: String(limit) });
     if (before) params.set("before", before);
-    return apiFetch<LoadMoreResponse>(
+    return apiFetch<JobAccepted>(
       `/accounts/${accountId}/matches/load-more?${params.toString()}`,
       { method: "POST" },
     );
   },
+
+  getJob,
+  waitForJob,
 };

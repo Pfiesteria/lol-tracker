@@ -1,19 +1,22 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import {
-  HttpException,
   HttpStatus,
   INestApplication,
   NotFoundException,
-  InternalServerErrorException,
 } from '@nestjs/common';
+import { APP_FILTER, APP_GUARD } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { createValidationPipe } from '../validation';
-import { ConfigService } from '@nestjs/config';
 import { AccountsController } from './accounts.controller';
 import { PrismaService } from '../prisma/prisma.service';
 import { RiotService } from '../riot/riot.service';
-import { MatchSyncService } from '../match-sync/match-sync.service';
+import { SyncJobsService } from '../sync-jobs/sync-jobs.service';
+import {
+  RetryableHttpException,
+  RetryAfterFilter,
+} from '../common/retryable-http.exception';
 
 describe('AccountsController', () => {
   let controller: AccountsController;
@@ -22,9 +25,26 @@ describe('AccountsController', () => {
     matchParticipant: { findMany: jest.Mock; count: jest.Mock };
     match: { findUnique: jest.Mock };
   };
-  let config: { get: jest.Mock };
-  let matchSync: { syncRecentMatches: jest.Mock };
+  let syncJobs: {
+    requestSync: jest.Mock;
+    enqueueBackfill: jest.Mock;
+    activeSyncJobId: jest.Mock;
+    getStatus: jest.Mock;
+  };
   let riot: { getAccountByRiotId: jest.Mock };
+
+  const providers = () => [
+    { provide: PrismaService, useValue: prisma },
+    { provide: RiotService, useValue: riot },
+    { provide: SyncJobsService, useValue: syncJobs },
+  ];
+
+  // The sync was refused: the account synced 30s ago.
+  const cooldown = {
+    jobId: null,
+    sinceLastSyncMs: 30_000,
+    retryAfterMs: 90_000,
+  };
 
   beforeEach(async () => {
     prisma = {
@@ -32,18 +52,17 @@ describe('AccountsController', () => {
       matchParticipant: { findMany: jest.fn(), count: jest.fn() },
       match: { findUnique: jest.fn() },
     };
-    config = { get: jest.fn() };
-    matchSync = { syncRecentMatches: jest.fn() };
+    syncJobs = {
+      requestSync: jest.fn().mockResolvedValue({ jobId: '5' }),
+      enqueueBackfill: jest.fn().mockResolvedValue('6'),
+      activeSyncJobId: jest.fn().mockResolvedValue(null),
+      getStatus: jest.fn(),
+    };
     riot = { getAccountByRiotId: jest.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [AccountsController],
-      providers: [
-        { provide: PrismaService, useValue: prisma },
-        { provide: ConfigService, useValue: config },
-        { provide: RiotService, useValue: riot },
-        { provide: MatchSyncService, useValue: matchSync },
-      ],
+      providers: providers(),
     }).compile();
 
     controller = module.get<AccountsController>(AccountsController);
@@ -96,16 +115,18 @@ describe('AccountsController', () => {
   });
 
   describe('createAccount', () => {
+    const lastSyncedAt = new Date('2026-12-01T00:00:00Z');
     const saved = {
       id: 'acc1',
       puuid: 'p',
       gameName: 'Name',
       tagLine: 'EUW',
       region: 'europe',
+      lastSyncedAt,
     };
+    const body = { gameName: 'Name', tagLine: 'EUW', region: 'europe' };
 
     beforeEach(() => {
-      config.get.mockReturnValue('key');
       riot.getAccountByRiotId.mockResolvedValue({
         puuid: 'p',
         gameName: 'Name',
@@ -114,44 +135,113 @@ describe('AccountsController', () => {
       prisma.riotAccount.upsert.mockResolvedValue(saved);
     });
 
-    it('throws InternalServerErrorException when the API key is missing', async () => {
-      config.get.mockReturnValue(undefined);
+    it('looks the Riot ID up in the requested region', async () => {
+      await controller.createAccount(body);
 
-      await expect(
-        controller.createAccount({
-          gameName: 'Name',
-          tagLine: 'NA1',
-          region: 'americas',
-        }),
-      ).rejects.toBeInstanceOf(InternalServerErrorException);
-    });
-
-    it('syncs the saved account, including its region', async () => {
-      matchSync.syncRecentMatches.mockResolvedValue({});
-
-      await controller.createAccount({
-        gameName: 'Name',
-        tagLine: 'EUW',
-        region: 'europe',
-      });
-
-      expect(matchSync.syncRecentMatches).toHaveBeenCalledWith(saved, {
-        count: 10,
-      });
-    });
-
-    it('still returns the account when the initial sync fails', async () => {
-      matchSync.syncRecentMatches.mockRejectedValue(
-        new HttpException('rate limited', HttpStatus.TOO_MANY_REQUESTS),
+      expect(riot.getAccountByRiotId).toHaveBeenCalledWith(
+        'Name',
+        'EUW',
+        'europe',
       );
+    });
 
-      await expect(
-        controller.createAccount({
-          gameName: 'Name',
-          tagLine: 'EUW',
-          region: 'europe',
-        }),
-      ).resolves.toBe(saved);
+    it('queues a sync of the saved account and returns its job ID', async () => {
+      const result = await controller.createAccount(body);
+
+      expect(syncJobs.requestSync).toHaveBeenCalledWith('acc1', lastSyncedAt);
+      expect(result).toEqual({ ...saved, syncJobId: '5' });
+    });
+
+    it('returns no job when the account synced moments ago', async () => {
+      syncJobs.requestSync.mockResolvedValue(cooldown);
+
+      await expect(controller.createAccount(body)).resolves.toEqual({
+        ...saved,
+        syncJobId: null,
+      });
+    });
+
+    it('still returns the account when the sync cannot be queued', async () => {
+      syncJobs.requestSync.mockRejectedValue(new Error('Redis is down'));
+
+      await expect(controller.createAccount(body)).resolves.toEqual({
+        ...saved,
+        syncJobId: null,
+      });
+    });
+  });
+
+  describe('syncAccount', () => {
+    it('queues a sync and returns its job ID', async () => {
+      const lastSyncedAt = new Date('2026-12-01T00:00:00Z');
+      prisma.riotAccount.findUnique.mockResolvedValue({
+        id: 'acc1',
+        lastSyncedAt,
+      });
+
+      await expect(controller.syncAccount('acc1')).resolves.toEqual({
+        jobId: '5',
+      });
+      expect(syncJobs.requestSync).toHaveBeenCalledWith('acc1', lastSyncedAt);
+    });
+
+    it('refuses with a retryable 429 during the cooldown', async () => {
+      prisma.riotAccount.findUnique.mockResolvedValue({
+        id: 'acc1',
+        lastSyncedAt: new Date(),
+      });
+      syncJobs.requestSync.mockResolvedValue(cooldown);
+
+      const attempt = controller.syncAccount('acc1');
+
+      await expect(attempt).rejects.toBeInstanceOf(RetryableHttpException);
+      await expect(attempt).rejects.toMatchObject({
+        status: HttpStatus.TOO_MANY_REQUESTS,
+        message: 'Synced 30s ago; try again in 90s',
+        retryAfterMs: 90_000,
+      });
+    });
+
+    it('throws NotFoundException for a missing account', async () => {
+      prisma.riotAccount.findUnique.mockResolvedValue(null);
+
+      await expect(controller.syncAccount('missing')).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+      expect(syncJobs.requestSync).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getAccount', () => {
+    it('includes when it last synced and any sync in progress', async () => {
+      const lastSyncedAt = new Date('2026-12-01T00:00:00Z');
+      prisma.riotAccount.findUnique.mockResolvedValue({
+        id: 'acc1',
+        lastSyncedAt,
+      });
+      syncJobs.activeSyncJobId.mockResolvedValue('5');
+
+      await expect(controller.getAccount('acc1')).resolves.toEqual({
+        id: 'acc1',
+        lastSyncedAt,
+        activeSyncJobId: '5',
+      });
+    });
+  });
+
+  describe('getJob', () => {
+    it("returns the status of one of the account's jobs", async () => {
+      const status = {
+        jobId: '5',
+        kind: 'sync',
+        state: 'running',
+        result: null,
+        error: null,
+      };
+      syncJobs.getStatus.mockResolvedValue(status);
+
+      await expect(controller.getJob('acc1', '5')).resolves.toBe(status);
+      expect(syncJobs.getStatus).toHaveBeenCalledWith('acc1', '5');
     });
   });
 
@@ -184,65 +274,54 @@ describe('AccountsController', () => {
 
   describe('loadMoreMatches', () => {
     const before = '2026-01-01T00:00:00.000Z';
-    const account = { id: 'acc1', puuid: 'p', region: 'europe' };
 
     beforeEach(() => {
-      prisma.riotAccount.findUnique.mockResolvedValue(account);
-      prisma.matchParticipant.count.mockResolvedValue(25);
-      prisma.matchParticipant.findMany.mockResolvedValue([]);
+      prisma.riotAccount.findUnique.mockResolvedValue({ id: 'acc1' });
     });
 
-    it('asks Riot for matches before the cursor, then reads the database page', async () => {
-      matchSync.syncRecentMatches.mockResolvedValue({ matchCountFetched: 10 });
-
+    it('queues a fetch of the page before the cursor', async () => {
       const result = await controller.loadMoreMatches('acc1', {
-        limit: 10,
+        limit: 20,
         before,
       });
 
-      expect(matchSync.syncRecentMatches).toHaveBeenCalledWith(account, {
-        count: 10,
-        endTime: Math.floor(new Date(before).getTime() / 1000),
-      });
-      const args = (
-        prisma.matchParticipant.findMany.mock.calls as unknown[][]
-      )[0][0] as {
-        where: unknown;
-        skip: number;
-      };
-      expect(args.where).toEqual({
-        riotAccId: 'acc1',
-        match: { gameStartAt: { lt: new Date(before) } },
-      });
-      expect(args.skip).toBe(0);
-      expect(result.total).toBe(25);
-      expect(result.hasMore).toBe(true);
+      expect(result).toEqual({ jobId: '6' });
+      expect(syncJobs.enqueueBackfill).toHaveBeenCalledWith(
+        'acc1',
+        20,
+        Math.floor(new Date(before).getTime() / 1000),
+      );
     });
 
-    it('reports no more history when Riot returns a short page', async () => {
-      matchSync.syncRecentMatches.mockResolvedValue({ matchCountFetched: 3 });
+    it('fetches the newest page with the default size when given nothing', async () => {
+      await controller.loadMoreMatches('acc1', {});
 
-      const result = await controller.loadMoreMatches('acc1', {
-        limit: 10,
-        before,
-      });
+      expect(syncJobs.enqueueBackfill).toHaveBeenCalledWith('acc1', 10, null);
+    });
 
-      expect(result.hasMore).toBe(false);
+    it('throws NotFoundException for a missing account', async () => {
+      prisma.riotAccount.findUnique.mockResolvedValue(null);
+
+      await expect(
+        controller.loadMoreMatches('missing', { before }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(syncJobs.enqueueBackfill).not.toHaveBeenCalled();
     });
   });
-  // Goes through HTTP with the app's ValidationPipe, which the direct
-  // controller calls above bypass.
-  describe('query validation over HTTP', () => {
+
+  // Goes through HTTP with the app's validation pipe, throttling and
+  // Retry-After filter, which the direct controller calls above bypass.
+  describe('over HTTP', () => {
     let app: INestApplication<App>;
 
     beforeEach(async () => {
       const module: TestingModule = await Test.createTestingModule({
+        imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 300 }])],
         controllers: [AccountsController],
         providers: [
-          { provide: PrismaService, useValue: prisma },
-          { provide: ConfigService, useValue: config },
-          { provide: RiotService, useValue: riot },
-          { provide: MatchSyncService, useValue: matchSync },
+          ...providers(),
+          { provide: APP_GUARD, useClass: ThrottlerGuard },
+          { provide: APP_FILTER, useClass: RetryAfterFilter },
         ],
       }).compile();
 
@@ -305,7 +384,49 @@ describe('AccountsController', () => {
       await request(app.getHttpServer())
         .post('/accounts/acc1/matches/load-more?offset=10')
         .expect(400);
-      expect(matchSync.syncRecentMatches).not.toHaveBeenCalled();
+      expect(syncJobs.enqueueBackfill).not.toHaveBeenCalled();
+    });
+
+    it('accepts a sync with 202 and its job ID', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/accounts/acc1/sync')
+        .expect(202);
+
+      expect(res.body).toEqual({ jobId: '5' });
+    });
+
+    it('accepts load-more with 202 and its job ID', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/accounts/acc1/matches/load-more?limit=5')
+        .expect(202);
+
+      expect(res.body).toEqual({ jobId: '6' });
+    });
+
+    it('answers a sync during the cooldown with 429 and Retry-After', async () => {
+      syncJobs.requestSync.mockResolvedValue(cooldown);
+
+      const res = await request(app.getHttpServer())
+        .post('/accounts/acc1/sync')
+        .expect(429);
+
+      expect(res.headers['retry-after']).toBe('90');
+      expect((res.body as { message: string }).message).toBe(
+        'Synced 30s ago; try again in 90s',
+      );
+    });
+
+    it('limits routes that call Riot to 30 requests a minute', async () => {
+      const server = app.getHttpServer();
+      for (let i = 0; i < 30; i++) {
+        await request(server).post('/accounts/acc1/sync').expect(202);
+      }
+
+      const res = await request(server).post('/accounts/acc1/sync').expect(429);
+      expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
+
+      // Reads aren't held to the tighter limit.
+      await request(server).get('/accounts/acc1/matches').expect(200);
     });
   });
 });
