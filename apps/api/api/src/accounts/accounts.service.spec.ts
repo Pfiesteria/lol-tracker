@@ -8,7 +8,13 @@ import { RetryableHttpException } from '../common/retryable-http.exception';
 
 describe('AccountsService', () => {
   let service: AccountsService;
-  let prisma: { riotAccount: { findUnique: jest.Mock; upsert: jest.Mock } };
+  let prisma: {
+    riotAccount: {
+      findUnique: jest.Mock;
+      findFirst: jest.Mock;
+      upsert: jest.Mock;
+    };
+  };
   let syncJobs: {
     requestSync: jest.Mock;
     enqueueBackfill: jest.Mock;
@@ -47,6 +53,7 @@ describe('AccountsService', () => {
     prisma = {
       riotAccount: {
         findUnique: jest.fn().mockResolvedValue(row),
+        findFirst: jest.fn().mockResolvedValue(row),
         upsert: jest.fn().mockResolvedValue(row),
       },
     };
@@ -153,6 +160,38 @@ describe('AccountsService', () => {
       await expect(service.getAccount('missing')).rejects.toBeInstanceOf(
         NotFoundException,
       );
+    });
+  });
+
+  describe('findByRiotId', () => {
+    it('matches the Riot ID without regard to case, newest row first', async () => {
+      await service.findByRiotId('name', 'euw');
+
+      expect(prisma.riotAccount.findFirst).toHaveBeenCalledWith({
+        where: {
+          gameName: { equals: 'name', mode: 'insensitive' },
+          tagLine: { equals: 'euw', mode: 'insensitive' },
+        },
+        orderBy: { updatedAt: 'desc' },
+      });
+    });
+
+    it('returns the account with any sync in progress', async () => {
+      syncJobs.activeSyncJobId.mockResolvedValue('5');
+
+      await expect(service.findByRiotId('Name', 'EUW')).resolves.toEqual({
+        ...account,
+        activeSyncJobId: '5',
+      });
+      expect(syncJobs.activeSyncJobId).toHaveBeenCalledWith('acc1');
+    });
+
+    it('is not found when nobody has tracked the Riot ID', async () => {
+      prisma.riotAccount.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.findByRiotId('Nobody', 'NA1'),
+      ).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 

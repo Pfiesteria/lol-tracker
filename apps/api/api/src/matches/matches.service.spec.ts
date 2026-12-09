@@ -122,7 +122,7 @@ describe('MatchesService', () => {
           matchId: 'NA1_1',
           queueId: 420,
           gameStartAt: new Date('2026-12-01T20:00:00Z'),
-          match: { durationSec: 1800, patch: '16.12' },
+          match: { durationSec: 1800, patch: '16.12', gameMode: 'CLASSIC' },
         },
       ]);
 
@@ -137,6 +137,7 @@ describe('MatchesService', () => {
             gameStartAt: '2026-12-01T20:00:00.000Z',
             durationSec: 1800,
             patch: '16.12',
+            gameMode: 'CLASSIC',
           },
         ],
       });

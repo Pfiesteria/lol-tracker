@@ -90,6 +90,27 @@ export class AccountsService {
     return { ...toAccount(row), activeSyncJobId };
   }
 
+  // The tracked account with this Riot ID, compared without regard to case,
+  // as Riot does. Reads the database only. If a renamed player's old name was
+  // taken by someone else, both rows may match until one is looked up again;
+  // the more recently updated one wins.
+  async findByRiotId(
+    gameName: string,
+    tagLine: string,
+  ): Promise<AccountDetails> {
+    const row = await this.prisma.riotAccount.findFirst({
+      where: {
+        gameName: { equals: gameName, mode: 'insensitive' },
+        tagLine: { equals: tagLine, mode: 'insensitive' },
+      },
+      orderBy: { updatedAt: 'desc' },
+    });
+    if (!row) throw new NotFoundException('Account not found');
+
+    const activeSyncJobId = await this.syncJobs.activeSyncJobId(row.id);
+    return { ...toAccount(row), activeSyncJobId };
+  }
+
   async findOrThrow(id: string): Promise<AccountRef> {
     const account = await this.prisma.riotAccount.findUnique({
       where: { id },

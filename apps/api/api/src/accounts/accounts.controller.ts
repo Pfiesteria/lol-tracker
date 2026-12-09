@@ -19,7 +19,10 @@ import type {
   JobStatus,
   MatchesPage,
 } from '@repo/contracts';
-import { CreateAccountDto } from './dto/create-account.dto';
+import {
+  CreateAccountDto,
+  LookupAccountQueryDto,
+} from './dto/create-account.dto';
 import {
   DEFAULT_PAGE_SIZE,
   LoadMoreMatchesQueryDto,
@@ -71,6 +74,16 @@ export class AccountsController {
     @Param('jobId') jobId: string,
   ): Promise<JobStatus> {
     return this.syncJobs.getStatus(id, jobId);
+  }
+
+  // A tracked account by Riot ID, without calling Riot; 404 when nobody
+  // has tracked it yet. Declared before `:id` so "lookup" isn't taken for an
+  // account ID.
+  @Get('lookup')
+  lookupAccount(
+    @Query() { gameName, tagLine }: LookupAccountQueryDto,
+  ): Promise<AccountDetails> {
+    return this.accounts.findByRiotId(gameName, tagLine);
   }
 
   @Get(':id')

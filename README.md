@@ -19,6 +19,16 @@ A pnpm monorepo:
 The web app proxies `/api/*` to the API via a Next.js rewrite (`apps/web/next.config.ts`),
 so the browser only ever talks to the Next.js origin.
 
+### Web pages
+
+- `/players/<region>/<Name>-<TAG>` is a player's page, e.g.
+  `/players/americas/Some%20Name-NA1`. Opening the page of a Riot ID nobody has
+  searched yet starts tracking it. Old `/dashboard/<accountId>` links redirect here.
+- `/matches/<matchId>` shows every player of a game. `?player=<Name>-<TAG>`
+  highlights one of them.
+- Champion, item, spell and rune data comes from Riot's DataDragon. The Next.js
+  server fetches it and caches it for a day, so browsers don't each download it.
+
 ### Match syncing
 
 Fetching matches from Riot runs as background jobs (BullMQ on Redis, queue
@@ -113,7 +123,7 @@ and will refuse to boot if `DATABASE_URL`, `REDIS_URL` or `RIOT_API_KEY` is miss
 pnpm build        # build all apps
 pnpm typecheck    # type-check all workspaces
 pnpm lint         # lint all workspaces (pnpm lint:fix to auto-fix)
-pnpm test         # API unit tests
+pnpm test         # API (Jest) and web (Vitest) unit tests
 pnpm db:migrate   # create/apply a Prisma migration
 pnpm db:studio    # open Prisma Studio
 ```

@@ -1,3 +1,5 @@
+// The browser's client for the API. Requests go to `/api`, which Next.js
+// rewrites to the backend (see next.config.ts).
 import type {
   AccountDetails,
   AccountStats,
@@ -5,6 +7,7 @@ import type {
   CreatedAccount,
   JobAccepted,
   JobStatus,
+  MatchDetail,
   MatchesPage,
 } from "@repo/contracts";
 
@@ -24,8 +27,22 @@ export type MatchesQuery = {
   before?: string;
 };
 
+// An error answer from the API, with the API's message and the HTTP status.
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+export function isNotFound(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 404;
+}
+
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  // The `/api` prefix is rewritten to the backend by Next.js (see next.config.ts).
   const res = await fetch(`/api${path}`, {
     ...init,
     headers: {
@@ -35,10 +52,10 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   });
 
   if (!res.ok) {
-    throw new Error(await readErrorMessage(res));
+    throw new ApiError(await readErrorMessage(res), res.status);
   }
 
-  return res.json();
+  return res.json() as Promise<T>;
 }
 
 // Nest error bodies look like {"statusCode":404,"message":"...","error":"..."};
@@ -81,9 +98,12 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+const account = (accountId: string) =>
+  `/accounts/${encodeURIComponent(accountId)}`;
+
 function getJob(accountId: string, jobId: string, signal?: AbortSignal) {
   return apiFetch<JobStatus>(
-    `/accounts/${accountId}/jobs/${encodeURIComponent(jobId)}`,
+    `${account(accountId)}/jobs/${encodeURIComponent(jobId)}`,
     { signal },
   );
 }
@@ -119,7 +139,7 @@ async function waitForJob<T = unknown>(
 }
 
 export const api = {
-  // Looks up a Riot ID and starts syncing its matches in the background.
+  // Looks up a Riot ID with Riot, starts tracking it and queues a sync.
   createAccount(body: CreateAccountBody) {
     return apiFetch<CreatedAccount>("/accounts", {
       method: "POST",
@@ -127,32 +147,44 @@ export const api = {
     });
   },
 
-  getAccount(accountId: string) {
-    return apiFetch<AccountDetails>(`/accounts/${accountId}`);
+  // A tracked account by Riot ID; fails with a 404 ApiError when nobody has
+  // tracked it yet. Doesn't call Riot.
+  findAccount(gameName: string, tagLine: string, signal?: AbortSignal) {
+    const params = new URLSearchParams({ gameName, tagLine });
+    return apiFetch<AccountDetails>(`/accounts/lookup?${params.toString()}`, {
+      signal,
+    });
   },
 
   // Queues a sync of the newest matches. Fails with a "try again in" message
   // if the account synced within the last two minutes.
   syncAccount(accountId: string) {
-    return apiFetch<JobAccepted>(`/accounts/${accountId}/sync`, {
+    return apiFetch<JobAccepted>(`${account(accountId)}/sync`, {
       method: "POST",
     });
   },
 
-  getStats(accountId: string) {
-    return apiFetch<AccountStats>(`/accounts/${accountId}/stats`);
+  getStats(accountId: string, signal?: AbortSignal) {
+    return apiFetch<AccountStats>(`${account(accountId)}/stats`, { signal });
   },
 
-  getChampions(accountId: string) {
-    return apiFetch<ChampionsResponse>(`/accounts/${accountId}/champions`);
+  getChampions(accountId: string, signal?: AbortSignal) {
+    return apiFetch<ChampionsResponse>(`${account(accountId)}/champions`, {
+      signal,
+    });
   },
 
-  getMatches(accountId: string, { limit = 10, offset, before }: MatchesQuery = {}) {
+  getMatches(
+    accountId: string,
+    { limit = 10, offset, before }: MatchesQuery = {},
+    signal?: AbortSignal,
+  ) {
     const params = new URLSearchParams({ limit: String(limit) });
     if (offset !== undefined) params.set("offset", String(offset));
     if (before) params.set("before", before);
     return apiFetch<MatchesPage>(
-      `/accounts/${accountId}/matches?${params.toString()}`,
+      `${account(accountId)}/matches?${params.toString()}`,
+      { signal },
     );
   },
 
@@ -163,9 +195,16 @@ export const api = {
     const params = new URLSearchParams({ limit: String(limit) });
     if (before) params.set("before", before);
     return apiFetch<JobAccepted>(
-      `/accounts/${accountId}/matches/load-more?${params.toString()}`,
+      `${account(accountId)}/matches/load-more?${params.toString()}`,
       { method: "POST" },
     );
+  },
+
+  // A stored match with every player.
+  getMatch(matchId: string, signal?: AbortSignal) {
+    return apiFetch<MatchDetail>(`/matches/${encodeURIComponent(matchId)}`, {
+      signal,
+    });
   },
 
   getJob,

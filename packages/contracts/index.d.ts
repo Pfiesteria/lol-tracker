@@ -117,6 +117,8 @@ export type PlayerGameStats = {
 export type MatchSummary = PlayerGameStats & {
   matchId: string;
   queueId: number;
+  // Riot's game mode, e.g. CLASSIC, ARAM or CHERRY (Arena).
+  gameMode: string | null;
   gameStartAt: string;
   durationSec: number | null;
   patch: string | null;

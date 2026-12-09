@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { api } from "@/lib/api";
+import { useTrackAccount } from "@/lib/queries";
+import { playerPath } from "@/lib/riot-id";
 
 export default function HomePage() {
   const router = useRouter();
@@ -11,22 +12,25 @@ export default function HomePage() {
   const [tagLine, setTagLine] = useState("");
   const [region, setRegion] = useState("americas");
 
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Looks the Riot ID up and starts tracking it, then opens its page with
+  // the account already in Query's cache.
+  const track = useTrackAccount();
+  const loading = track.isPending || track.isSuccess;
+  const error = track.error?.message ?? null;
 
-  async function onSubmit(e: React.FormEvent) {
+  function onSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
-    setLoading(true);
-
-    try {
-      const account = await api.createAccount({ gameName, tagLine, region });
-      router.push(`/dashboard/${account.id}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unknown error");
-    } finally {
-      setLoading(false);
-    }
+    track.mutate(
+      {
+        gameName: gameName.trim(),
+        tagLine: tagLine.trim().replace(/^#/, ""),
+        region,
+      },
+      {
+        onSuccess: (account) =>
+          router.push(playerPath(account.region, account)),
+      },
+    );
   }
 
   return (
@@ -35,7 +39,10 @@ export default function HomePage() {
         League of Legends Tracker
       </h1>
 
-      <form onSubmit={onSubmit} className="w-full space-y-4 rounded-xl border p-4">
+      <form
+        onSubmit={onSubmit}
+        className="w-full space-y-4 rounded-xl border p-4"
+      >
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <label className="space-y-1">
             <div className="text-sm font-medium">Summoner ID</div>

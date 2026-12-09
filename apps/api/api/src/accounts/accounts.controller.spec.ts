@@ -20,7 +20,11 @@ import { RetryAfterFilter } from '../common/retryable-http.exception';
 describe('AccountsController', () => {
   let controller: AccountsController;
   let prisma: {
-    riotAccount: { findUnique: jest.Mock; upsert: jest.Mock };
+    riotAccount: {
+      findUnique: jest.Mock;
+      findFirst: jest.Mock;
+      upsert: jest.Mock;
+    };
     matchParticipant: {
       findMany: jest.Mock;
       count: jest.Mock;
@@ -57,6 +61,7 @@ describe('AccountsController', () => {
         findUnique: jest
           .fn()
           .mockResolvedValue({ id: 'acc1', puuid: 'p', lastSyncedAt: null }),
+        findFirst: jest.fn().mockResolvedValue(null),
         upsert: jest.fn(),
       },
       matchParticipant: {
@@ -203,6 +208,46 @@ describe('AccountsController', () => {
       await request(app.getHttpServer())
         .get(`/accounts/acc1/matches?${query}`)
         .expect(400);
+    });
+
+    it('looks an account up by Riot ID rather than as an account ID', async () => {
+      const row = {
+        id: 'acc1',
+        puuid: 'p',
+        gameName: 'Some Name',
+        tagLine: 'NA1',
+        region: 'americas',
+        platform: 'NA1',
+        lastSyncedAt: null,
+        createdAt: new Date('2026-12-01T00:00:00Z'),
+        updatedAt: new Date('2026-12-01T00:00:00Z'),
+      };
+      prisma.riotAccount.findFirst.mockResolvedValue(row);
+
+      const res = await request(app.getHttpServer())
+        .get('/accounts/lookup')
+        .query({ gameName: 'some name', tagLine: 'na1' })
+        .expect(200);
+
+      expect((res.body as { id: string }).id).toBe('acc1');
+      expect(prisma.riotAccount.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('answers 404 for a Riot ID nobody has tracked', async () => {
+      await request(app.getHttpServer())
+        .get('/accounts/lookup?gameName=Nobody&tagLine=NA1')
+        .expect(404);
+    });
+
+    it.each([
+      ['no tag line', 'gameName=Some%20Name'],
+      ['a name that is too short', 'gameName=ab&tagLine=NA1'],
+      ['a tag line that is too long', 'gameName=Some%20Name&tagLine=TOOLONG'],
+    ])('rejects a lookup with %s', async (_label, query) => {
+      await request(app.getHttpServer())
+        .get(`/accounts/lookup?${query}`)
+        .expect(400);
+      expect(prisma.riotAccount.findFirst).not.toHaveBeenCalled();
     });
 
     it('rejects offset on load-more, which pages by cursor only', async () => {

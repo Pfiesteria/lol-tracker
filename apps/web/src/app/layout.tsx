@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Open_Sans } from "next/font/google";
 import "./globals.css";
+import Providers from "./providers";
 
 const openSans = Open_Sans({
   variable: "--font-open-sans",
@@ -9,7 +10,8 @@ const openSans = Open_Sans({
 
 export const metadata: Metadata = {
   title: "LoL Tracker",
-  description: "Track and analyze your League of Legends match history and stats",
+  description:
+    "Track and analyze your League of Legends match history and stats",
 };
 
 export default function RootLayout({
@@ -20,7 +22,7 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className={`${openSans.variable} antialiased`}>
-        {children}
+        <Providers>{children}</Providers>
       </body>
     </html>
   );

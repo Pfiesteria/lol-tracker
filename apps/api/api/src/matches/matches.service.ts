@@ -60,7 +60,9 @@ export class MatchesService {
           matchId: true,
           queueId: true,
           gameStartAt: true,
-          match: { select: { durationSec: true, patch: true } },
+          match: {
+            select: { durationSec: true, patch: true, gameMode: true },
+          },
         },
         // Served by the (puuid, gameStartAt) index; the match ID only breaks
         // ties, so paging is stable.
@@ -78,6 +80,7 @@ export class MatchesService {
         gameStartAt: gameStartAt.toISOString(),
         durationSec: match.durationSec,
         patch: match.patch,
+        gameMode: match.gameMode,
       })),
     };
   }
