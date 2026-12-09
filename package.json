@@ -7,6 +7,10 @@
   "scripts": {
     "dev:api": "pnpm --filter @app/api start:dev",
     "dev:web": "pnpm --filter web dev",
+    "infra:up": "docker compose --env-file .env -f infra/docker-compose.yml up -d --wait",
+    "infra:down": "docker compose --env-file .env -f infra/docker-compose.yml down",
+    "stack:up": "docker compose --env-file .env -f infra/docker-compose.yml --profile app up -d --build --wait",
+    "stack:down": "docker compose --env-file .env -f infra/docker-compose.yml --profile app down web api migrate",
     "build": "pnpm -r build",
     "lint": "pnpm -r lint",
     "lint:fix": "pnpm -r lint:fix",
@@ -15,6 +19,11 @@
     "db:generate": "pnpm --filter @repo/db generate",
     "db:migrate": "pnpm --filter @repo/db migrate",
     "db:deploy": "pnpm --filter @repo/db migrate:deploy",
-    "db:studio": "pnpm --filter @repo/db studio"
+    "db:studio": "pnpm --filter @repo/db studio",
+    "test:e2e": "pnpm --filter @app/api test:e2e",
+    "smoke": "bash scripts/smoke.sh"
+  },
+  "engines": {
+    "node": ">=22.22"
   }
 }

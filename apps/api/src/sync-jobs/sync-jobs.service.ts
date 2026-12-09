@@ -54,6 +54,12 @@ export class SyncJobsService implements OnModuleInit {
     private readonly config: ConfigService,
   ) {}
 
+  // A round trip to Redis on the queue's connection (reading one key), for
+  // the health check.
+  async ping(): Promise<void> {
+    await this.queue.getVersion();
+  }
+
   // Registers the recurring jobs, and queues a reparse of matches stored by an
   // older parser. Both are safe to repeat on every start.
   async onModuleInit() {
