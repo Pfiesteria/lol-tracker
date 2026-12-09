@@ -12,6 +12,8 @@ export const JOB = {
   refreshStale: 'refresh-stale',
   // Scheduled: try FAILED matches again.
   retryFailed: 'retry-failed',
+  // At startup: rebuild matches stored by an older parser from their payload.
+  reparse: 'reparse',
 } as const;
 
 export type SyncJobName = (typeof JOB)[keyof typeof JOB];
@@ -65,3 +67,6 @@ export const RETRY_FAILED_EVERY_MS = 15 * 60_000;
 export const RETRY_FAILED_BATCH = 20;
 export const RETRY_FAILED_MAX_ATTEMPTS = 5;
 export const RETRY_FAILED_MIN_AGE_MS = 15 * 60_000;
+
+// Matches rebuilt per database round trip by the reparse job.
+export const REPARSE_BATCH = 100;

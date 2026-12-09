@@ -30,6 +30,7 @@
     "@nestjs/platform-express": "^11.0.1",
     "@nestjs/swagger": "^11.2.5",
     "@nestjs/throttler": "^6.8.0",
+    "@repo/contracts": "workspace:*",
     "@repo/db": "workspace:^",
     "axios": "^1.13.4",
     "bullmq": "^6.7.13",

@@ -92,6 +92,20 @@ describe('SyncJobsService', () => {
       }
     });
 
+    it('queues one reparse of outdated matches ahead of scheduled work', async () => {
+      await service.onModuleInit();
+
+      expect(queue.add).toHaveBeenCalledTimes(1);
+      expect(queue.add).toHaveBeenCalledWith(
+        JOB.reparse,
+        {},
+        expect.objectContaining({
+          priority: USER_PRIORITY,
+          deduplication: { id: JOB.reparse },
+        }),
+      );
+    });
+
     it('removes the auto-refresh scheduler when AUTO_REFRESH_HOURS is 0', async () => {
       config.get.mockReturnValue(0);
 

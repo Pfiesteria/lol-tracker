@@ -1,74 +1,20 @@
+import type {
+  AccountDetails,
+  AccountStats,
+  ChampionsResponse,
+  CreatedAccount,
+  JobAccepted,
+  JobStatus,
+  MatchesPage,
+} from "@repo/contracts";
+
+// Response types are shared with the API (packages/contracts).
+export type * from "@repo/contracts";
+
 export type CreateAccountBody = {
   gameName: string;
   tagLine: string;
   region: string;
-};
-
-export type RiotAccount = {
-  id: string;
-  puuid: string;
-  gameName: string;
-  tagLine: string;
-  region: string;
-  // When the newest matches were last fetched from Riot; null until the first sync.
-  lastSyncedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-};
-
-// POST /accounts: the saved account plus the sync queued for it. The job ID
-// is null when the account synced moments ago.
-export type CreatedAccount = RiotAccount & { syncJobId: string | null };
-
-// GET /accounts/:id: the account plus the sync queued or running for it, if any.
-export type AccountDetails = RiotAccount & { activeSyncJobId: string | null };
-
-export type AccountStats = {
-  accountId: string;
-  totalGames: number;
-  wins: number;
-  losses: number;
-  winRatePercent: number;
-  averages: {
-    kills: number;
-    deaths: number;
-    assists: number;
-    kda: number;
-  };
-};
-
-export type ChampionAgg = {
-  championId: number;
-  games: number;
-  wins: number;
-  losses: number;
-  winRatePercent: number;
-};
-
-export type ChampionsResponse = {
-  accountId: string;
-  champions: ChampionAgg[];
-};
-
-export type MatchSummary = {
-  matchId: string;
-  championId: number;
-  win: boolean;
-  kills: number;
-  deaths: number;
-  assists: number;
-  lane: string | null;
-  role: string | null;
-  queueId: number | null;
-  gameStartAt: string | null;
-  durationSec: number | null;
-  patch: string | null;
-};
-
-export type MatchesResponse = {
-  accountId: string;
-  total: number;
-  matches: MatchSummary[];
 };
 
 export type MatchesQuery = {
@@ -76,39 +22,6 @@ export type MatchesQuery = {
   offset?: number;
   // Only matches that started before this time (ISO 8601).
   before?: string;
-};
-
-// What a sync or Load more job returns when it completes.
-export type SyncResult = {
-  puuid: string;
-  matchCountFetched: number;
-  createdMatches: number;
-  updatedMatches: number;
-  skippedMatches: number;
-  failedMatches: number;
-  participantsProcessed: number;
-};
-
-// The answer to a request that queued a background job.
-export type JobAccepted = { jobId: string };
-
-export type JobStatus = {
-  jobId: string;
-  kind: string;
-  state: "queued" | "running" | "completed" | "failed";
-  result: unknown;
-  // Why the last attempt failed; set while a failed attempt waits to be retried too.
-  error: string | null;
-};
-
-export type MatchDetails = {
-  matchId: string;
-  champLevel: number;
-  cs: number;
-  goldEarned: number;
-  damageDealtToChampions: number;
-  damageTaken: number;
-  items: number[];
 };
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -238,15 +151,8 @@ export const api = {
     const params = new URLSearchParams({ limit: String(limit) });
     if (offset !== undefined) params.set("offset", String(offset));
     if (before) params.set("before", before);
-    return apiFetch<MatchesResponse>(
+    return apiFetch<MatchesPage>(
       `/accounts/${accountId}/matches?${params.toString()}`,
-    );
-  },
-
-  // Detailed per-game stats for the tracked player in a single match.
-  getMatchDetails(accountId: string, matchId: string) {
-    return apiFetch<MatchDetails>(
-      `/accounts/${accountId}/matches/${matchId}/details`,
     );
   },
 

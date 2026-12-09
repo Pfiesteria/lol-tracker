@@ -13,6 +13,7 @@ import {
   INITIAL_SYNC_COUNT,
   JOB,
   REFRESH_STALE_BATCH,
+  REPARSE_BATCH,
   RETRY_FAILED_BATCH,
   RETRY_FAILED_MAX_ATTEMPTS,
   RETRY_FAILED_MIN_AGE_MS,
@@ -31,10 +32,12 @@ describe('SyncJobsProcessor', () => {
       findMany: jest.Mock;
       update: jest.Mock;
     };
+    matchParticipant: { findFirst: jest.Mock };
   };
   let matchSync: {
     syncRecentMatches: jest.Mock;
     retryFailedMatches: jest.Mock;
+    reparseOutdated: jest.Mock;
   };
   let jobs: { enqueueSync: jest.Mock };
   let config: { get: jest.Mock };
@@ -51,12 +54,18 @@ describe('SyncJobsProcessor', () => {
         findMany: jest.fn().mockResolvedValue([]),
         update: jest.fn().mockResolvedValue({}),
       },
+      matchParticipant: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ match: { platformId: 'EUW1' } }),
+      },
     };
     matchSync = {
       syncRecentMatches: jest.fn().mockResolvedValue(syncResult),
       retryFailedMatches: jest
         .fn()
         .mockResolvedValue({ retried: 0, recovered: 0 }),
+      reparseOutdated: jest.fn().mockResolvedValue({ reparsed: 0, failed: 0 }),
     };
     jobs = { enqueueSync: jest.fn().mockResolvedValue('1') };
     config = { get: jest.fn((_key: string, fallback?: unknown) => fallback) };
@@ -121,6 +130,31 @@ describe('SyncJobsProcessor', () => {
       expect(update.data.lastSyncedAt.getTime()).toBeLessThanOrEqual(
         Date.now(),
       );
+    });
+
+    it("records the platform of the account's newest stored match", async () => {
+      await processor.process(job(JOB.sync, { accountId: 'acc1' }));
+
+      expect(prisma.matchParticipant.findFirst).toHaveBeenCalledWith({
+        where: { puuid: 'puuid' },
+        orderBy: { gameStartAt: 'desc' },
+        select: { match: { select: { platformId: true } } },
+      });
+      const update = (
+        prisma.riotAccount.update.mock.calls as unknown[][]
+      )[0][0] as { data: { platform?: string } };
+      expect(update.data.platform).toBe('EUW1');
+    });
+
+    it('keeps the platform it has when no stored match names one', async () => {
+      prisma.matchParticipant.findFirst.mockResolvedValue(null);
+
+      await processor.process(job(JOB.sync, { accountId: 'acc1' }));
+
+      const update = (
+        prisma.riotAccount.update.mock.calls as unknown[][]
+      )[0][0] as { data: Record<string, unknown> };
+      expect(update.data).not.toHaveProperty('platform');
     });
 
     it('leaves lastSyncedAt alone when the sync fails, so BullMQ retries it', async () => {
@@ -246,6 +280,29 @@ describe('SyncJobsProcessor', () => {
         maxAttempts: RETRY_FAILED_MAX_ATTEMPTS,
         minAgeMs: RETRY_FAILED_MIN_AGE_MS,
       });
+    });
+  });
+
+  describe('reparse', () => {
+    it('rebuilds batches until no outdated match is left', async () => {
+      matchSync.reparseOutdated
+        .mockResolvedValueOnce({ reparsed: 100, failed: 0 })
+        .mockResolvedValueOnce({ reparsed: 19, failed: 1 })
+        .mockResolvedValueOnce({ reparsed: 0, failed: 0 });
+
+      const result = await processor.process(job(JOB.reparse));
+
+      expect(result).toEqual({ reparsed: 119, failed: 1 });
+      expect(matchSync.reparseOutdated).toHaveBeenCalledTimes(3);
+      expect(matchSync.reparseOutdated).toHaveBeenCalledWith(REPARSE_BATCH);
+    });
+
+    it('finishes straight away when nothing is outdated', async () => {
+      await expect(processor.process(job(JOB.reparse))).resolves.toEqual({
+        reparsed: 0,
+        failed: 0,
+      });
+      expect(matchSync.reparseOutdated).toHaveBeenCalledTimes(1);
     });
   });
 

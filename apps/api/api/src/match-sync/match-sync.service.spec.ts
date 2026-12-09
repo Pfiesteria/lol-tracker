@@ -3,49 +3,45 @@ import { HttpException, HttpStatus } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { MatchIngestStatus } from '@repo/db';
 import { MatchSyncService, SyncTarget } from './match-sync.service';
+import { PARSER_VERSION } from './match-parser';
+import {
+  riotMatch,
+  riotPlayer,
+  summonersRiftGame,
+} from './riot-match.fixtures';
 import { PrismaService } from '../prisma/prisma.service';
 import { RiotService } from '../riot/riot.service';
+
+type WriteMocks = {
+  match: { upsert: jest.Mock };
+  matchParticipant: { deleteMany: jest.Mock; createMany: jest.Mock };
+};
 
 describe('MatchSyncService', () => {
   let service: MatchSyncService;
   let prisma: {
     match: {
       findMany: jest.Mock;
-      findUnique: jest.Mock;
-      upsert: jest.Mock;
+      update: jest.Mock;
       updateMany: jest.Mock;
       createMany: jest.Mock;
     };
-    riotAccount: { findMany: jest.Mock };
-    matchParticipant: { upsert: jest.Mock };
+    matchParticipant: { deleteMany: jest.Mock };
     $transaction: jest.Mock;
   };
+  // What the write transaction sees, kept apart from `prisma` so tests can
+  // tell writes inside the transaction from writes outside it.
+  let tx: WriteMocks;
   let riot: { getMatchIdsByPuuid: jest.Mock; getMatchById: jest.Mock };
   let config: { get: jest.Mock };
 
-  const account: SyncTarget = { id: 'acc1', puuid: 'puuid', region: 'europe' };
-
-  const participant = {
-    puuid: 'puuid',
-    championId: 103,
-    teamId: 100,
-    win: true,
-    kills: 5,
-    deaths: 2,
-    assists: 7,
-    lane: 'MIDDLE',
-    role: 'SOLO',
+  const account: SyncTarget = {
+    id: 'acc1',
+    puuid: 'puuid-1',
+    region: 'europe',
   };
 
-  const matchData = {
-    info: {
-      gameStartTimestamp: 1_700_000_000_000,
-      gameDuration: 1800,
-      queueId: 420,
-      gameVersion: '14.1.555.5000',
-      participants: [participant, { ...participant, puuid: 'stranger' }],
-    },
-  };
+  const matchData = summonersRiftGame();
 
   const rateLimited = () =>
     new HttpException(
@@ -57,20 +53,30 @@ describe('MatchSyncService', () => {
     (mock.mock.calls as unknown[][])[call][0];
 
   beforeEach(async () => {
+    tx = {
+      match: { upsert: jest.fn().mockResolvedValue({}) },
+      matchParticipant: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+        createMany: jest.fn().mockResolvedValue({ count: 10 }),
+      },
+    };
     prisma = {
       match: {
         findMany: jest.fn().mockResolvedValue([]),
-        findUnique: jest.fn(),
-        upsert: jest.fn().mockResolvedValue({}),
+        update: jest.fn().mockResolvedValue({}),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
         createMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
-      riotAccount: {
-        findMany: jest.fn().mockResolvedValue([{ id: 'acc1', puuid: 'puuid' }]),
+      matchParticipant: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
-      matchParticipant: { upsert: jest.fn().mockResolvedValue({}) },
-      // Interactive transactions run the callback against the same mock.
-      $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(prisma)),
+      // An interactive transaction runs its callback against `tx`; a batch
+      // runs the queries it was given.
+      $transaction: jest.fn((arg: unknown) =>
+        typeof arg === 'function'
+          ? (arg as (t: WriteMocks) => unknown)(tx)
+          : Promise.all(arg as unknown[]),
+      ),
     };
     riot = {
       getMatchIdsByPuuid: jest.fn().mockResolvedValue(['EUW1_1']),
@@ -94,12 +100,16 @@ describe('MatchSyncService', () => {
     it("uses the account's own region rather than the configured default", async () => {
       await service.syncRecentMatches(account);
 
-      expect(riot.getMatchIdsByPuuid).toHaveBeenCalledWith('puuid', 'europe', {
-        start: 0,
-        count: 10,
-        startTime: undefined,
-        endTime: undefined,
-      });
+      expect(riot.getMatchIdsByPuuid).toHaveBeenCalledWith(
+        'puuid-1',
+        'europe',
+        {
+          start: 0,
+          count: 10,
+          startTime: undefined,
+          endTime: undefined,
+        },
+      );
       expect(riot.getMatchById).toHaveBeenCalledWith('EUW1_1', 'europe');
     });
 
@@ -131,37 +141,67 @@ describe('MatchSyncService', () => {
   });
 
   describe('ingesting new matches', () => {
-    it('counts a brand-new match as created and stores parsed fields', async () => {
+    it('counts a brand-new match as created and stores its columns', async () => {
       const result = await service.syncRecentMatches(account);
 
-      expect(result.createdMatches).toBe(1);
-      expect(result.updatedMatches).toBe(0);
-      expect(result.failedMatches).toBe(0);
-
-      const upsert = firstArg(prisma.match.upsert) as {
-        create: { gameStartAt: Date; patch: string; status: string };
+      expect(result).toEqual({
+        puuid: 'puuid-1',
+        matchCountFetched: 1,
+        createdMatches: 1,
+        updatedMatches: 0,
+        skippedMatches: 0,
+        failedMatches: 0,
+      });
+      const upsert = firstArg(tx.match.upsert) as {
+        create: Record<string, unknown>;
       };
-      expect(upsert.create.gameStartAt).toEqual(new Date(1_700_000_000_000));
-      expect(upsert.create.patch).toBe('14.1');
-      expect(upsert.create.status).toBe(MatchIngestStatus.INGESTED);
+      expect(upsert.create).toMatchObject({
+        id: 'EUW1_1',
+        queueId: 420,
+        gameStartAt: new Date(1_700_000_000_000),
+        durationSec: 1800,
+        patch: '16.12',
+        platformId: 'NA1',
+        gameMode: 'CLASSIC',
+        mapId: 11,
+        raw: matchData,
+        parseVersion: PARSER_VERSION,
+        status: MatchIngestStatus.INGESTED,
+        lastError: null,
+      });
     });
 
-    it('writes participant rows only for tracked accounts', async () => {
-      const result = await service.syncRecentMatches(account);
+    it('stores every player, tracked or not, replacing earlier rows', async () => {
+      await service.syncRecentMatches(account);
 
-      expect(prisma.matchParticipant.upsert).toHaveBeenCalledTimes(1);
-      expect(result.participantsProcessed).toBe(1);
+      expect(tx.matchParticipant.deleteMany).toHaveBeenCalledWith({
+        where: { matchId: 'EUW1_1' },
+      });
+      const { data } = firstArg(tx.matchParticipant.createMany) as {
+        data: { matchId: string; puuid: string }[];
+      };
+      expect(data).toHaveLength(10);
+      expect(data.every((row) => row.matchId === 'EUW1_1')).toBe(true);
+      expect(data[9].puuid).toBe('puuid-10');
+      // Old rows go before new ones arrive.
+      expect(
+        tx.matchParticipant.deleteMany.mock.invocationCallOrder[0],
+      ).toBeLessThan(
+        tx.matchParticipant.createMany.mock.invocationCallOrder[0],
+      );
     });
 
-    it('writes the match and its participants in one transaction', async () => {
+    it('writes the match and its players in one transaction', async () => {
       await service.syncRecentMatches(account);
 
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(tx.match.upsert).toHaveBeenCalledTimes(1);
+      expect(tx.matchParticipant.createMany).toHaveBeenCalledTimes(1);
     });
 
     it('counts a previously FAILED match as updated when it now succeeds', async () => {
       prisma.match.findMany.mockResolvedValue([
-        { id: 'EUW1_1', status: MatchIngestStatus.FAILED, participants: [] },
+        { id: 'EUW1_1', status: MatchIngestStatus.FAILED },
       ]);
 
       const result = await service.syncRecentMatches(account);
@@ -182,47 +222,21 @@ describe('MatchSyncService', () => {
   });
 
   describe('matches already ingested', () => {
-    it('skips them without downloading them again', async () => {
+    it('skips them without downloading them, whoever synced them', async () => {
       prisma.match.findMany.mockResolvedValue([
-        {
-          id: 'EUW1_1',
-          status: MatchIngestStatus.INGESTED,
-          participants: [{ id: 'p1' }],
-        },
+        { id: 'EUW1_1', status: MatchIngestStatus.INGESTED },
       ]);
 
       const result = await service.syncRecentMatches(account);
 
       expect(riot.getMatchById).not.toHaveBeenCalled();
-      expect(prisma.match.upsert).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(result.skippedMatches).toBe(1);
-      expect(result.participantsProcessed).toBe(0);
-    });
-
-    it('credits the account from the stored payload when it has no row yet', async () => {
-      prisma.match.findMany.mockResolvedValue([
-        { id: 'EUW1_1', status: MatchIngestStatus.INGESTED, participants: [] },
-      ]);
-      prisma.match.findUnique.mockResolvedValue({ raw: matchData });
-
-      const result = await service.syncRecentMatches(account);
-
-      expect(riot.getMatchById).not.toHaveBeenCalled();
-      expect(prisma.matchParticipant.upsert).toHaveBeenCalledTimes(1);
-      expect(result.skippedMatches).toBe(1);
-      expect(result.participantsProcessed).toBe(1);
-    });
-
-    it('credits nothing when the stored payload is unusable', async () => {
-      prisma.match.findMany.mockResolvedValue([
-        { id: 'EUW1_1', status: MatchIngestStatus.INGESTED, participants: [] },
-      ]);
-      prisma.match.findUnique.mockResolvedValue({ raw: { info: {} } });
-
-      const result = await service.syncRecentMatches(account);
-
-      expect(prisma.matchParticipant.upsert).not.toHaveBeenCalled();
-      expect(result.participantsProcessed).toBe(0);
+      // One lookup by ID, with nothing about the account.
+      expect(firstArg(prisma.match.findMany)).toEqual({
+        where: { id: { in: ['EUW1_1'] } },
+        select: { id: true, status: true },
+      });
     });
   });
 
@@ -261,7 +275,7 @@ describe('MatchSyncService', () => {
       const result = await service.syncRecentMatches(account);
 
       expect(result.failedMatches).toBe(1);
-      expect(prisma.match.upsert).not.toHaveBeenCalled();
+      expect(tx.match.upsert).not.toHaveBeenCalled();
     });
 
     it('counts the attempt and never downgrades an INGESTED match', async () => {
@@ -296,18 +310,23 @@ describe('MatchSyncService', () => {
       expect(prisma.match.createMany).not.toHaveBeenCalled();
     });
 
-    it('rejects a tracked participant with missing stats', async () => {
-      riot.getMatchById.mockResolvedValue({
-        info: {
-          ...matchData.info,
-          participants: [{ puuid: 'puuid', championId: 103 }],
-        },
-      });
+    it('records a match whose player lacks core stats as FAILED', async () => {
+      riot.getMatchById.mockResolvedValue(
+        riotMatch([riotPlayer(1), riotPlayer(2, { kills: undefined })]),
+      );
 
       const result = await service.syncRecentMatches(account);
 
       expect(result.failedMatches).toBe(1);
       expect(result.createdMatches).toBe(0);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.match.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            lastError: 'Player 2 is missing kills',
+          }) as unknown,
+        }),
+      );
     });
 
     it('stops at a rate limit without marking anything FAILED', async () => {
@@ -408,5 +427,70 @@ describe('MatchSyncService', () => {
       });
       expect(riot.getMatchById).toHaveBeenCalledTimes(1);
     });
+  });
+
+  describe('reparseOutdated', () => {
+    it('picks ingested matches stored by an older parser', async () => {
+      await service.reparseOutdated(100);
+
+      expect(firstArg(prisma.match.findMany)).toEqual({
+        where: {
+          status: MatchIngestStatus.INGESTED,
+          parseVersion: { lt: PARSER_VERSION },
+        },
+        select: { id: true, raw: true },
+        orderBy: { id: 'asc' },
+        take: 100,
+      });
+    });
+
+    it('rebuilds them from the stored payload without calling Riot', async () => {
+      prisma.match.findMany.mockResolvedValue([
+        { id: 'NA1_1', raw: matchData },
+      ]);
+
+      const result = await service.reparseOutdated(100);
+
+      expect(result).toEqual({ reparsed: 1, failed: 0 });
+      expect(riot.getMatchById).not.toHaveBeenCalled();
+      const upsert = firstArg(tx.match.upsert) as {
+        update: { parseVersion: number; raw: unknown };
+      };
+      expect(upsert.update.parseVersion).toBe(PARSER_VERSION);
+      expect(upsert.update.raw).toEqual(matchData);
+      const { data } = firstArg(tx.matchParticipant.createMany) as {
+        data: unknown[];
+      };
+      expect(data).toHaveLength(10);
+    });
+
+    it.each([
+      ['not a match at all', { info: {} }],
+      [
+        'a match with an unusable player',
+        riotMatch([riotPlayer(1, { teamId: undefined })]),
+      ],
+    ])(
+      'marks a stored payload that is %s FAILED, removing its players',
+      async (_label, raw) => {
+        prisma.match.findMany.mockResolvedValue([{ id: 'NA1_1', raw }]);
+
+        const result = await service.reparseOutdated(100);
+
+        expect(result).toEqual({ reparsed: 0, failed: 1 });
+        expect(riot.getMatchById).not.toHaveBeenCalled();
+        expect(tx.match.upsert).not.toHaveBeenCalled();
+        expect(prisma.matchParticipant.deleteMany).toHaveBeenCalledWith({
+          where: { matchId: 'NA1_1' },
+        });
+        const update = firstArg(prisma.match.update) as {
+          where: { id: string };
+          data: { status: string; lastError: string };
+        };
+        expect(update.where.id).toBe('NA1_1');
+        expect(update.data.status).toBe(MatchIngestStatus.FAILED);
+        expect(update.data.lastError).toMatch(/stored payload/);
+      },
+    );
   });
 });

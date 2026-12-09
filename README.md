@@ -8,12 +8,13 @@ detailed per-game breakdowns.
 
 A pnpm monorepo:
 
-| Path              | What it is                                                        |
-| ----------------- | ----------------------------------------------------------------- |
-| `apps/api/api`    | NestJS REST API — Riot API integration, match sync, stats         |
-| `apps/web`        | Next.js (App Router) frontend                                     |
-| `packages/db`     | Shared Prisma client + schema/migrations (Postgres)               |
-| `infra`           | `docker-compose.yml` for local Postgres + Redis                   |
+| Path                 | What it is                                                |
+| -------------------- | --------------------------------------------------------- |
+| `apps/api/api`       | NestJS REST API — Riot API integration, match sync, stats |
+| `apps/web`           | Next.js (App Router) frontend                             |
+| `packages/db`        | Shared Prisma client + schema/migrations (Postgres)       |
+| `packages/contracts` | API response types, shared by the API and the web app     |
+| `infra`              | `docker-compose.yml` for local Postgres + Redis           |
 
 The web app proxies `/api/*` to the API via a Next.js rewrite (`apps/web/next.config.ts`),
 so the browser only ever talks to the Next.js origin.
@@ -43,6 +44,19 @@ Fetching matches from Riot runs as background jobs (BullMQ on Redis, queue
     process using the key, are taken into account after the next response.
   - `RIOT_RATE_LIMIT_CAP` sets a lower ceiling, e.g. to leave room for something
     else using the same key.
+
+### Stored match data
+
+- Every player of every match is stored (`MatchParticipant`), tracked or not.
+  Players are linked to tracked accounts by puuid, so a newly tracked account is
+  credited with every stored match it played.
+- Riot's payload is kept on each match (`Match.raw`). Every other column is derived
+  from it by `apps/api/api/src/match-sync/match-parser.ts`.
+- To derive new columns, change the parser and bump its `PARSER_VERSION`. When the
+  API starts, a `reparse` job rebuilds every stored match from its payload, without
+  calling Riot.
+- `GET /matches/:matchId` returns a stored match with every player, grouped into
+  teams (in Arena, into groups ordered by placement).
 
 ## Prerequisites
 

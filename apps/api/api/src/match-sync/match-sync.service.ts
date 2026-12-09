@@ -2,11 +2,13 @@ import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { MatchIngestStatus } from '@repo/db';
 import type { Prisma } from '@repo/db';
+import type { SyncResult } from '@repo/contracts';
 import { PrismaService } from '../prisma/prisma.service';
 import { isRegionalRoute, RiotService } from '../riot/riot.service';
 import { routingForMatchId } from '../riot/platforms';
 import { riotMatchSchema } from '../riot/riot.schemas';
-import type { RiotParticipant } from '../riot/riot.schemas';
+import type { RiotMatch } from '../riot/riot.schemas';
+import { PARSER_VERSION, parseMatch } from './match-parser';
 
 // The tracked account a sync runs for. `region` is its regional routing value.
 export type SyncTarget = { id: string; puuid: string; region: string };
@@ -22,17 +24,6 @@ export type SyncOptions = {
   endTime?: number;
 };
 
-export type SyncResult = {
-  puuid: string;
-  matchCountFetched: number;
-  createdMatches: number;
-  updatedMatches: number;
-  // Already ingested, so not downloaded again.
-  skippedMatches: number;
-  failedMatches: number;
-  participantsProcessed: number;
-};
-
 export type RetryFailedOptions = {
   // Most matches to retry in one run.
   limit: number;
@@ -44,7 +35,7 @@ export type RetryFailedOptions = {
 
 export type RetryFailedResult = { retried: number; recovered: number };
 
-class MalformedMatchError extends Error {}
+export type ReparseResult = { reparsed: number; failed: number };
 
 // Riot errors that every following request would hit too: a rate limit that
 // couldn't be waited out, or an invalid API key.
@@ -57,36 +48,6 @@ function isBatchFatal(err: unknown): err is HttpException {
   return (
     err instanceof HttpException && BATCH_FATAL_STATUSES.has(err.getStatus())
   );
-}
-
-function toParticipantFields(p: RiotParticipant) {
-  const { championId, teamId, win, kills, deaths, assists } = p;
-  if (
-    championId === undefined ||
-    teamId === undefined ||
-    win === undefined ||
-    kills === undefined ||
-    deaths === undefined ||
-    assists === undefined
-  ) {
-    throw new MalformedMatchError('Participant is missing core stats');
-  }
-
-  return {
-    championId,
-    teamId,
-    win,
-    kills,
-    deaths,
-    assists,
-    lane: p.lane ?? null,
-    role: p.role ?? null,
-  };
-}
-
-// "16.12.555.5000" -> "16.12"
-function patchOf(gameVersion: string | undefined): string | null {
-  return gameVersion ? gameVersion.split('.').slice(0, 2).join('.') : null;
 }
 
 function errorMessage(err: unknown): string {
@@ -127,7 +88,6 @@ export class MatchSyncService {
       updatedMatches: 0,
       skippedMatches: 0,
       failedMatches: 0,
-      participantsProcessed: 0,
     };
 
     if (matchIds.length === 0) return result;
@@ -135,34 +95,23 @@ export class MatchSyncService {
     // One lookup for every match we already hold, instead of one per match.
     const known = await this.prisma.match.findMany({
       where: { id: { in: matchIds } },
-      select: {
-        id: true,
-        status: true,
-        participants: {
-          where: { riotAccId: target.id },
-          select: { id: true },
-        },
-      },
+      select: { id: true, status: true },
     });
-    const knownById = new Map(known.map((m) => [m.id, m]));
+    const statusById = new Map(known.map((m) => [m.id, m.status]));
 
     for (const matchId of matchIds) {
-      const prior = knownById.get(matchId);
+      const status = statusById.get(matchId);
 
-      // A finished match never changes, so an ingested one is not downloaded again.
-      if (prior?.status === MatchIngestStatus.INGESTED) {
+      // A finished match never changes, and every player in it is stored, so
+      // an ingested match is not downloaded again.
+      if (status === MatchIngestStatus.INGESTED) {
         result.skippedMatches++;
-        if (prior.participants.length === 0) {
-          // Ingested before this account was tracked: credit it from the stored payload.
-          result.participantsProcessed +=
-            await this.backfillParticipants(matchId);
-        }
         continue;
       }
 
-      let written: number | null;
+      let stored: boolean;
       try {
-        written = await this.ingestMatch(matchId, routing);
+        stored = await this.ingestMatch(matchId, routing);
       } catch (err) {
         this.logger.warn(
           `Stopping sync for ${target.puuid} at match ${matchId}: ${errorMessage(err)}`,
@@ -170,53 +119,29 @@ export class MatchSyncService {
         throw err;
       }
 
-      if (written === null) {
-        result.failedMatches++;
-      } else {
-        if (prior) result.updatedMatches++;
-        else result.createdMatches++;
-        result.participantsProcessed += written;
-      }
+      if (!stored) result.failedMatches++;
+      else if (status) result.updatedMatches++;
+      else result.createdMatches++;
     }
 
     return result;
   }
 
-  // Downloads one match and stores it together with its tracked participants.
-  // Returns how many participant rows were written, or null when the match
-  // failed and was recorded as FAILED. Batch-fatal Riot errors are rethrown.
-  async ingestMatch(matchId: string, routing: string): Promise<number | null> {
+  // Downloads one match and stores it with all its players. Returns false
+  // when the match failed and was recorded as FAILED. Batch-fatal Riot errors
+  // are rethrown.
+  async ingestMatch(matchId: string, routing: string): Promise<boolean> {
     try {
       const data = await this.riot.getMatchById(matchId, routing);
-      const { info } = data;
-
-      const matchFields = {
-        queueId: info.queueId,
-        gameStartAt: new Date(info.gameStartTimestamp),
-        durationSec: info.gameDuration,
-        patch: patchOf(info.gameVersion),
-        raw: data as Prisma.InputJsonValue,
-        status: MatchIngestStatus.INGESTED,
-        ingestedAt: new Date(),
-        lastError: null,
-      };
-
-      // The match and its participant rows are written together or not at all.
-      return await this.prisma.$transaction(async (tx) => {
-        await tx.match.upsert({
-          where: { id: matchId },
-          create: { id: matchId, ...matchFields },
-          update: matchFields,
-        });
-        return this.upsertTrackedParticipants(tx, matchId, info.participants);
-      });
+      await this.store(matchId, data);
+      return true;
     } catch (err) {
       if (isBatchFatal(err)) throw err;
 
       const message = errorMessage(err);
       this.logger.warn(`Failed to ingest match ${matchId}: ${message}`);
       await this.recordFailure(matchId, message);
-      return null;
+      return false;
     }
   }
 
@@ -247,9 +172,76 @@ export class MatchSyncService {
         await this.recordFailure(id, `Unknown platform for match ${id}`);
         continue;
       }
-      if ((await this.ingestMatch(id, routing)) !== null) result.recovered++;
+      if (await this.ingestMatch(id, routing)) result.recovered++;
     }
     return result;
+  }
+
+  // Rebuilds up to `limit` ingested matches whose columns came from an older
+  // parser, from their stored payload, without calling Riot. A payload that
+  // no longer parses marks its match FAILED, so the retry job downloads it
+  // again. Every match handled leaves the outdated set, so calling this
+  // until it handles nothing terminates.
+  async reparseOutdated(limit: number): Promise<ReparseResult> {
+    const outdated = await this.prisma.match.findMany({
+      where: {
+        status: MatchIngestStatus.INGESTED,
+        parseVersion: { lt: PARSER_VERSION },
+      },
+      select: { id: true, raw: true },
+      orderBy: { id: 'asc' },
+      take: limit,
+    });
+
+    const result: ReparseResult = { reparsed: 0, failed: 0 };
+    for (const { id, raw } of outdated) {
+      try {
+        const parsed = riotMatchSchema.safeParse(raw);
+        if (!parsed.success) {
+          throw new Error('Stored payload is not a valid match');
+        }
+        await this.store(id, parsed.data);
+        result.reparsed++;
+      } catch (err) {
+        const message = `Could not rebuild from stored payload: ${errorMessage(err)}`;
+        this.logger.warn(`Match ${id}: ${message}`);
+        await this.prisma.$transaction([
+          this.prisma.matchParticipant.deleteMany({ where: { matchId: id } }),
+          this.prisma.match.update({
+            where: { id },
+            data: { status: MatchIngestStatus.FAILED, lastError: message },
+          }),
+        ]);
+        result.failed++;
+      }
+    }
+    return result;
+  }
+
+  // Writes a match and all its players from a Riot payload, replacing what
+  // was stored before. Throws MalformedMatchError for an unusable payload.
+  private async store(matchId: string, data: RiotMatch): Promise<void> {
+    const { match, participants } = parseMatch(matchId, data);
+
+    const fields = {
+      ...match,
+      raw: data as Prisma.InputJsonValue,
+      parseVersion: PARSER_VERSION,
+      status: MatchIngestStatus.INGESTED,
+      ingestedAt: new Date(),
+      lastError: null,
+    };
+
+    // The match and its players are written together or not at all.
+    await this.prisma.$transaction(async (tx) => {
+      await tx.match.upsert({
+        where: { id: matchId },
+        create: { id: matchId, ...fields },
+        update: fields,
+      });
+      await tx.matchParticipant.deleteMany({ where: { matchId } });
+      await tx.matchParticipant.createMany({ data: participants });
+    });
   }
 
   // Uses the account's own regional route. Only rows stored before regions
@@ -264,66 +256,6 @@ export class MatchSyncService {
       `Account region "${region}" is not a regional route; using ${fallback}`,
     );
     return fallback;
-  }
-
-  // Writes participant rows for every tracked account that played in the match.
-  // Untracked players are skipped. Returns how many rows were written.
-  private async upsertTrackedParticipants(
-    tx: Prisma.TransactionClient,
-    matchId: string,
-    participants: RiotParticipant[],
-  ): Promise<number> {
-    const knownAccounts = await tx.riotAccount.findMany({
-      where: { puuid: { in: participants.map((p) => p.puuid) } },
-      select: { id: true, puuid: true },
-    });
-    const accByPuuid = new Map(knownAccounts.map((a) => [a.puuid, a.id]));
-
-    let written = 0;
-    for (const p of participants) {
-      const riotAccId = accByPuuid.get(p.puuid);
-      if (!riotAccId) continue;
-
-      const fields = toParticipantFields(p);
-      await tx.matchParticipant.upsert({
-        where: { matchId_riotAccId: { matchId, riotAccId } },
-        create: { matchId, riotAccId, ...fields },
-        update: fields,
-      });
-      written++;
-    }
-
-    return written;
-  }
-
-  // Creates participant rows for an ingested match from its stored Riot
-  // payload, with no Riot call. Returns how many rows were written.
-  private async backfillParticipants(matchId: string): Promise<number> {
-    try {
-      const row = await this.prisma.match.findUnique({
-        where: { id: matchId },
-        select: { raw: true },
-      });
-      const parsed = riotMatchSchema.safeParse(row?.raw);
-
-      if (!parsed.success) {
-        this.logger.warn(`Match ${matchId} has no usable stored payload`);
-        return 0;
-      }
-
-      return await this.prisma.$transaction((tx) =>
-        this.upsertTrackedParticipants(
-          tx,
-          matchId,
-          parsed.data.info.participants,
-        ),
-      );
-    } catch (err) {
-      this.logger.warn(
-        `Failed to backfill participants for match ${matchId}: ${errorMessage(err)}`,
-      );
-      return 0;
-    }
   }
 
   // Records a failed ingest without ever downgrading a match that is already

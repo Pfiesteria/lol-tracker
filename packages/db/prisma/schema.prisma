@@ -16,10 +16,12 @@ model RiotAccount {
   // When the last full sync of the account's newest matches finished
   // successfully. Drives the sync cooldown, incremental syncs and auto-refresh.
   lastSyncedAt DateTime?
+  // Platform the account plays on (e.g. NA1), taken from its newest match.
+  platform     String?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
-  participants MatchParticipant[]
+  // An account's games are the MatchParticipant rows with its puuid.
 }
 
 enum MatchIngestStatus {
@@ -29,24 +31,32 @@ enum MatchIngestStatus {
 }
 
 model Match {
-  id          String            @id // Riot matchId (e.g. NA1_123...)
-  status      MatchIngestStatus @default(PENDING)
-  firstSeenAt DateTime          @default(now())
-  ingestedAt  DateTime?
-  lastError   String?
+  id             String            @id // Riot matchId (e.g. NA1_123...)
+  status         MatchIngestStatus @default(PENDING)
+  firstSeenAt    DateTime          @default(now())
+  ingestedAt     DateTime?
+  lastError      String?
   // Failed ingest attempts; the retry job gives up after a few.
-  ingestAttempts Int @default(0)
+  ingestAttempts Int               @default(0)
 
   // Optional so a row can be inserted before full details are ingested.
   // `status` gates reads: only INGESTED matches are guaranteed to have these set.
-  queueId     Int?
-  gameStartAt DateTime?
-  durationSec Int?
-  patch       String?
-  raw         Json?
+  queueId      Int?
+  gameStartAt  DateTime?
+  durationSec  Int?
+  patch        String?
+  platformId   String?
+  gameMode     String?
+  mapId        Int?
+  // The Riot payload as received. Every column here and in MatchParticipant
+  // is derived from it, so they can be rebuilt without calling Riot.
+  raw          Json?
+  // Parser version that produced the derived columns. Matches below the
+  // current version are rebuilt from `raw` by the reparse job.
+  parseVersion Int       @default(0)
 
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   participants MatchParticipant[]
 
@@ -54,29 +64,57 @@ model Match {
   @@index([status])
 }
 
+// One row per player per match, tracked or not. Rows are linked to tracked
+// accounts by puuid, so a newly tracked account is credited with every stored
+// match it played.
 model MatchParticipant {
-  id         String  @id @default(cuid())
-  matchId    String
-  riotAccId  String
+  matchId       String
+  // Riot's 1-based slot in the match. Bots all share the puuid "BOT", so this,
+  // not the puuid, identifies a player within a match.
+  participantId Int
 
-  championId Int
-  teamId     Int
-  win        Boolean
+  puuid          String
+  riotIdGameName String?
+  riotIdTagline  String?
 
-  kills      Int
-  deaths     Int
-  assists    Int
+  championId   Int
+  championName String?
+  teamId       Int
+  // Riot's teamPosition: TOP, JUNGLE, MIDDLE, BOTTOM or UTILITY.
+  position     String?
+  // Arena only: the player's group (a pair or trio, by mode) and its final
+  // placement.
+  subteamId    Int?
+  placement    Int?
 
-  lane       String?
-  role       String?
+  win     Boolean
+  // The game ended in an early surrender (a remake).
+  remake  Boolean
+  kills   Int
+  deaths  Int
+  assists Int
 
-  match      Match       @relation(fields: [matchId], references: [id], onDelete: Cascade)
-  riotAcc    RiotAccount @relation(fields: [riotAccId], references: [id], onDelete: Cascade)
+  champLevel        Int?
+  cs                Int?
+  goldEarned        Int?
+  damageToChampions Int?
+  damageTaken       Int?
+  visionScore       Int?
+  // item0..item6; 0 is an empty slot.
+  items             Int[]
+  summonerSpells    Int[]
+  keystone          Int?
+  primaryStyle      Int?
+  secondaryStyle    Int?
 
-  // The unique composite already indexes (matchId) and (matchId, riotAccId),
-  // so no separate indexes are needed for those. riotAccId drives all per-account
-  // read queries; (matchId, championId) supports champion lookups within a match.
-  @@unique([matchId, riotAccId])
-  @@index([riotAccId])
-  @@index([matchId, championId])
+  // Copied from the match (which never changes) so per-player queries need
+  // no join.
+  queueId     Int
+  gameStartAt DateTime
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@id([matchId, participantId])
+  // A player's games, newest first.
+  @@index([puuid, gameStartAt(sort: Desc)])
 }

@@ -1,0 +1,14 @@
+{
+  "name": "@repo/contracts",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Response types of the LoL Tracker API, shared by the API and the web app",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}

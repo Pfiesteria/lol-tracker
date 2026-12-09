@@ -15,18 +15,57 @@ export type RiotAccount = z.infer<typeof riotAccountSchema>;
 
 export const matchIdsSchema = z.array(z.string());
 
-// Only `puuid` is required for every participant: stats are checked when a
-// participant's row is written, which only happens for tracked accounts.
+// Lenient on purpose: only `puuid` is required here. The match parser
+// (match-sync/match-parser.ts) decides which fields a stored player must have,
+// so a payload Riot changes slightly is recorded as a failed match rather than
+// rejected as a bad gateway response.
+const optionalNumber = z.number().optional();
+const optionalString = z.string().optional();
+
+const riotPerksSchema = z.looseObject({
+  styles: z
+    .array(
+      z.looseObject({
+        style: optionalNumber,
+        selections: z.array(z.looseObject({ perk: optionalNumber })).optional(),
+      }),
+    )
+    .optional(),
+});
+
 export const riotParticipantSchema = z.looseObject({
   puuid: z.string(),
-  championId: z.number().optional(),
-  teamId: z.number().optional(),
+  participantId: optionalNumber,
+  riotIdGameName: optionalString,
+  riotIdTagline: optionalString,
+  championId: optionalNumber,
+  championName: optionalString,
+  teamId: optionalNumber,
+  teamPosition: optionalString,
+  playerSubteamId: optionalNumber,
+  placement: optionalNumber,
   win: z.boolean().optional(),
-  kills: z.number().optional(),
-  deaths: z.number().optional(),
-  assists: z.number().optional(),
-  lane: z.string().optional(),
-  role: z.string().optional(),
+  gameEndedInEarlySurrender: z.boolean().optional(),
+  kills: optionalNumber,
+  deaths: optionalNumber,
+  assists: optionalNumber,
+  champLevel: optionalNumber,
+  totalMinionsKilled: optionalNumber,
+  neutralMinionsKilled: optionalNumber,
+  goldEarned: optionalNumber,
+  totalDamageDealtToChampions: optionalNumber,
+  totalDamageTaken: optionalNumber,
+  visionScore: optionalNumber,
+  item0: optionalNumber,
+  item1: optionalNumber,
+  item2: optionalNumber,
+  item3: optionalNumber,
+  item4: optionalNumber,
+  item5: optionalNumber,
+  item6: optionalNumber,
+  summoner1Id: optionalNumber,
+  summoner2Id: optionalNumber,
+  perks: riotPerksSchema.optional(),
 });
 
 export type RiotParticipant = z.infer<typeof riotParticipantSchema>;
@@ -38,6 +77,9 @@ export const riotMatchSchema = z.looseObject({
     gameDuration: z.number().nonnegative(),
     queueId: z.number().int(),
     gameVersion: z.string().optional(),
+    platformId: z.string().optional(),
+    gameMode: z.string().optional(),
+    mapId: z.number().optional(),
     participants: z.array(riotParticipantSchema).min(1),
   }),
 });

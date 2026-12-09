@@ -5,7 +5,10 @@ import { UnrecoverableError } from 'bullmq';
 import type { Job } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
 import { MatchSyncService } from '../match-sync/match-sync.service';
-import type { SyncOptions } from '../match-sync/match-sync.service';
+import type {
+  ReparseResult,
+  SyncOptions,
+} from '../match-sync/match-sync.service';
 import { SyncJobsService } from './sync-jobs.service';
 import {
   DEFAULT_AUTO_REFRESH_HOURS,
@@ -14,6 +17,7 @@ import {
   INITIAL_SYNC_COUNT,
   JOB,
   REFRESH_STALE_BATCH,
+  REPARSE_BATCH,
   RETRY_FAILED_BATCH,
   RETRY_FAILED_MAX_ATTEMPTS,
   RETRY_FAILED_MIN_AGE_MS,
@@ -74,6 +78,8 @@ export class SyncJobsProcessor extends WorkerHost {
           maxAttempts: RETRY_FAILED_MAX_ATTEMPTS,
           minAgeMs: RETRY_FAILED_MIN_AGE_MS,
         });
+      case JOB.reparse:
+        return this.reparse();
       default:
         throw new Error(`Unknown job type: ${String(job.name)}`);
     }
@@ -103,9 +109,21 @@ export class SyncJobsProcessor extends WorkerHost {
 
     const result = await this.matchSync.syncRecentMatches(account, options);
 
+    // The platform the account plays on, from its newest stored match.
+    const newest = await this.prisma.matchParticipant.findFirst({
+      where: { puuid: account.puuid },
+      orderBy: { gameStartAt: 'desc' },
+      select: { match: { select: { platformId: true } } },
+    });
+
     await this.prisma.riotAccount.update({
       where: { id: accountId },
-      data: { lastSyncedAt: startedAt },
+      data: {
+        lastSyncedAt: startedAt,
+        ...(newest?.match.platformId
+          ? { platform: newest.match.platformId }
+          : {}),
+      },
     });
     return result;
   }
@@ -121,6 +139,24 @@ export class SyncJobsProcessor extends WorkerHost {
       count,
       endTime: endTime ?? undefined,
     });
+  }
+
+  // Rebuilds every match stored by an older parser, a batch at a time. Each
+  // batch removes its matches from the outdated set, so this ends.
+  private async reparse(): Promise<ReparseResult> {
+    const total: ReparseResult = { reparsed: 0, failed: 0 };
+    for (;;) {
+      const batch = await this.matchSync.reparseOutdated(REPARSE_BATCH);
+      if (batch.reparsed + batch.failed === 0) break;
+      total.reparsed += batch.reparsed;
+      total.failed += batch.failed;
+    }
+    if (total.reparsed + total.failed > 0) {
+      this.logger.log(
+        `Rebuilt ${total.reparsed} match(es) from stored payloads; ${total.failed} failed`,
+      );
+    }
+    return total;
   }
 
   // Queues low-priority syncs for accounts that haven't synced within

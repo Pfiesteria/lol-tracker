@@ -7,6 +7,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectQueue } from '@nestjs/bullmq';
 import type { Job, JobState, Queue } from 'bullmq';
+import type { JobStatus } from '@repo/contracts';
 import {
   DEFAULT_AUTO_REFRESH_HOURS,
   DEFAULT_JOB_OPTIONS,
@@ -21,18 +22,6 @@ import {
 import type { SyncJobName, SyncJobPayload } from './sync-jobs.constants';
 
 export type SyncQueue = Queue<SyncJobPayload, unknown, SyncJobName>;
-
-// What clients see of a job.
-export type JobStatus = {
-  jobId: string;
-  kind: string;
-  state: 'queued' | 'running' | 'completed' | 'failed';
-  // The job's return value once it has completed.
-  result: unknown;
-  // Why the last attempt failed. Set while a failed attempt waits to be
-  // retried, as well as after the final failure.
-  error: string | null;
-};
 
 // Outcome of asking for a sync.
 export type SyncRequest =
@@ -65,8 +54,8 @@ export class SyncJobsService implements OnModuleInit {
     private readonly config: ConfigService,
   ) {}
 
-  // Registers the recurring jobs. Upserting by ID makes this safe to repeat
-  // on every start.
+  // Registers the recurring jobs, and queues a reparse of matches stored by an
+  // older parser. Both are safe to repeat on every start.
   async onModuleInit() {
     const autoRefreshHours = this.config.get<number>(
       'AUTO_REFRESH_HOURS',
@@ -94,6 +83,18 @@ export class SyncJobsService implements OnModuleInit {
         name: JOB.retryFailed,
         data: {},
         opts: { ...DEFAULT_JOB_OPTIONS, priority: SCHEDULED_PRIORITY },
+      },
+    );
+
+    // Ahead of scheduled work: until it finishes, stats leave out the
+    // matches it hasn't rebuilt yet. It makes no Riot calls.
+    await this.queue.add(
+      JOB.reparse,
+      {},
+      {
+        ...DEFAULT_JOB_OPTIONS,
+        priority: USER_PRIORITY,
+        deduplication: { id: JOB.reparse },
       },
     );
 
