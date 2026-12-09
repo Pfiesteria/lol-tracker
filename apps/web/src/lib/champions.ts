@@ -19,25 +19,56 @@ type DDragonChampionsResponse = {
   data: Record<string, DDragonChampionRecord>;
 };
 
-let championMetadataMapPromise: Promise<Map<number, ChampionMetadata>> | null =
-  null;
+// Memoizes an async fetch. A failed fetch is not cached, so the next call retries.
+function memoizeAsync<T>(fn: () => Promise<T>): () => Promise<T> {
+  let promise: Promise<T> | null = null;
+  return () => {
+    if (!promise) {
+      promise = fn().catch((err: unknown) => {
+        promise = null;
+        throw err;
+      });
+    }
+    return promise;
+  };
+}
+
+// DataDragon's version list, newest first. Fetched once and shared by all callers.
+export const getDDragonVersions = memoizeAsync(async () => {
+  const res = await fetch(`${DDRAGON_BASE}/api/versions.json`);
+
+  if (!res.ok) {
+    throw new Error("Failed to fetch DataDragon versions");
+  }
+
+  const versions = (await res.json()) as DDragonVersionsResponse;
+
+  if (versions.length === 0) {
+    throw new Error("No DataDragon versions available");
+  }
+
+  return versions;
+});
+
+// Picks the DataDragon version for a match's "major.minor" patch, so items that
+// were removed since then still have icons. Falls back to the latest version.
+export function versionForPatch(
+  versions: string[],
+  patch: string | null,
+): string | null {
+  if (patch) {
+    // versions.json is newest first, so this is the last release of that patch.
+    const forPatch = versions.find((v) => v.startsWith(`${patch}.`));
+    if (forPatch) return forPatch;
+  }
+  return versions[0] ?? null;
+}
 
 //Gets more metadata about champions to map the champion ID to the correct names
 async function fetchChampionMetadataMap(): Promise<
   Map<number, ChampionMetadata>
 > {
-  const versionsRes = await fetch(`${DDRAGON_BASE}/api/versions.json`);
-
-  if (!versionsRes.ok) {
-    throw new Error("Failed to fetch champion versions");
-  }
-
-  const versions = (await versionsRes.json()) as DDragonVersionsResponse;
-  const latest = versions[0];
-
-  if (!latest) {
-    throw new Error("No champion versions available");
-  }
+  const [latest] = await getDDragonVersions();
 
   const champsRes = await fetch(
     `${DDRAGON_BASE}/cdn/${latest}/data/en_US/champion.json`,
@@ -64,41 +95,7 @@ async function fetchChampionMetadataMap(): Promise<
   return map;
 }
 
-export async function getChampionMetadataMap(): Promise<
-  Map<number, ChampionMetadata>
-> {
-  if (!championMetadataMapPromise) {
-    championMetadataMapPromise = fetchChampionMetadataMap();
-  }
-
-  return championMetadataMapPromise;
-}
-
-let latestVersionPromise: Promise<string> | null = null;
-
-//Memoized fetch of the latest DataDragon version, used to build item icon URLs.
-export async function getLatestDDragonVersion(): Promise<string> {
-  if (!latestVersionPromise) {
-    latestVersionPromise = (async () => {
-      const versionsRes = await fetch(`${DDRAGON_BASE}/api/versions.json`);
-
-      if (!versionsRes.ok) {
-        throw new Error("Failed to fetch DataDragon versions");
-      }
-
-      const versions = (await versionsRes.json()) as DDragonVersionsResponse;
-      const latest = versions[0];
-
-      if (!latest) {
-        throw new Error("No DataDragon versions available");
-      }
-
-      return latest;
-    })();
-  }
-
-  return latestVersionPromise;
-}
+export const getChampionMetadataMap = memoizeAsync(fetchChampionMetadataMap);
 
 //Builds the DataDragon icon URL for a given item id (0 means an empty slot).
 export function getItemIconUrl(version: string, itemId: number): string {

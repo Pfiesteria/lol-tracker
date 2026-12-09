@@ -6,6 +6,7 @@ import { PrismaModule } from './prisma/prisma.module';
 import { AccountsModule } from './accounts/accounts.module';
 import { RiotModule } from './riot/riot.module';
 import { MatchSyncModule } from './match-sync/match-sync.module';
+import { REGIONAL_ROUTES } from './riot/riot.service';
 
 @Module({
   imports: [
@@ -15,9 +16,13 @@ import { MatchSyncModule } from './match-sync/match-sync.module';
       validationSchema: Joi.object({
         DATABASE_URL: Joi.string().required(),
         RIOT_API_KEY: Joi.string().required(),
-        RIOT_REGION_ROUTING: Joi.string().default('americas'),
+        RIOT_REGION_ROUTING: Joi.string()
+          .valid(...REGIONAL_ROUTES)
+          .default('americas'),
         PORT: Joi.number().default(3001),
         CORS_ORIGIN: Joi.string().default('http://localhost:3000'),
+        // Not used yet; reserved for the background job queue.
+        REDIS_URL: Joi.string().optional(),
         NODE_ENV: Joi.string()
           .valid('development', 'production', 'test')
           .default('development'),

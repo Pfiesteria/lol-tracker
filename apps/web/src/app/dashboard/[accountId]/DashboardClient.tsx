@@ -13,8 +13,9 @@ import {
 import {
   ChampionMetadata,
   getChampionMetadataMap,
-  getLatestDDragonVersion,
+  getDDragonVersions,
   getItemIconUrl,
+  versionForPatch,
 } from "@/lib/champions";
 const RECENT_MATCHES_LIMIT = 10;
 
@@ -44,7 +45,8 @@ export default function DashboardClient({ accountId }: { accountId: string }) {
   const [detailsError, setDetailsError] = useState<Map<string, string>>(
     new Map(),
   );
-  const [ddragonVersion, setDdragonVersion] = useState<string | null>(null);
+  // DataDragon versions, newest first; used to pick each match's item icon set.
+  const [ddragonVersions, setDdragonVersions] = useState<string[] | null>(null);
 
 
   /*
@@ -106,9 +108,9 @@ export default function DashboardClient({ accountId }: { accountId: string }) {
   useEffect(() => {
     let mounted = true;
 
-    void getLatestDDragonVersion()
-      .then((version) => {
-        if (mounted) setDdragonVersion(version);
+    void getDDragonVersions()
+      .then((versions) => {
+        if (mounted) setDdragonVersions(versions);
       })
       .catch((err) => {
         // Item icons simply won't render if the version fetch fails.
@@ -172,17 +174,19 @@ export default function DashboardClient({ accountId }: { accountId: string }) {
     return rows;
   }, [matches]);
 
-  //Pulls the next 10 games from Riot, persists them, and appends to the list.
+  //Loads the next 10 games older than the oldest one shown and appends them.
   async function onLoadMore() {
     if (!matches) return;
     setError(null);
     setLoadingMore(true);
 
     try {
+      // Cursor: the start time of the oldest match shown (matchRows is newest first).
+      const oldest = matchRows[matchRows.length - 1]?.gameStartAt ?? undefined;
       const next = await api.loadMoreMatches(
         accountId,
         RECENT_MATCHES_LIMIT,
-        matches.matches.length,
+        oldest,
       );
 
       // Append only matches we don't already have (guards against overlap).
@@ -191,10 +195,18 @@ export default function DashboardClient({ accountId }: { accountId: string }) {
 
       setMatches({
         ...matches,
-        total: matches.total + fresh.length,
+        total: next.total,
         matches: [...matches.matches, ...fresh],
       });
       setHasMore(next.hasMore);
+
+      // Newly stored older games change the win rate and champion table too.
+      const [s, c] = await Promise.all([
+        api.getStats(accountId),
+        api.getChampions(accountId),
+      ]);
+      setStats(s);
+      setChamps(c);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unknown error");
     } finally {
@@ -426,7 +438,11 @@ export default function DashboardClient({ accountId }: { accountId: string }) {
                         details={matchDetails.get(m.matchId) ?? null}
                         loading={detailsLoading.has(m.matchId)}
                         error={detailsError.get(m.matchId) ?? null}
-                        ddragonVersion={ddragonVersion}
+                        itemVersion={
+                          ddragonVersions
+                            ? versionForPatch(ddragonVersions, m.patch)
+                            : null
+                        }
                       />
                     )}
                   </div>
@@ -485,14 +501,15 @@ function MatchDetailsPanel({
   details,
   loading,
   error,
-  ddragonVersion,
+  itemVersion,
 }: {
   win: boolean;
   durationSec: number | null;
   details: MatchDetails | null;
   loading: boolean;
   error: string | null;
-  ddragonVersion: string | null;
+  // DataDragon version matching the match's patch; null until versions load.
+  itemVersion: string | null;
 }) {
   const borderColor = win ? "border-blue-300" : "border-red-300";
 
@@ -535,11 +552,11 @@ function MatchDetailsPanel({
         <div className="mb-1 text-xs text-neutral-600">Items</div>
         <div className="flex flex-wrap gap-1">
           {details.items.map((itemId, i) =>
-            itemId > 0 && ddragonVersion ? (
+            itemId > 0 && itemVersion ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 key={`slot-${i}-item-${itemId}`}
-                src={getItemIconUrl(ddragonVersion, itemId)}
+                src={getItemIconUrl(itemVersion, itemId)}
                 alt={`Item ${itemId}`}
                 width={32}
                 height={32}

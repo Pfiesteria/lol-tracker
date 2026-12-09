@@ -82,6 +82,41 @@ describe('RiotService', () => {
     ).rejects.toMatchObject({ status: HttpStatus.TOO_MANY_REQUESTS });
   });
 
+  it('requests match IDs with start and count, and no endTime by default', async () => {
+    http.get.mockReturnValue(of({ data: [] }));
+
+    await service.getMatchIdsByPuuid('puuid', 'europe', 'key', {
+      start: 10,
+      count: 5,
+    });
+
+    const url = (http.get.mock.calls as string[][])[0][0];
+    expect(url).toContain('https://europe.api.riotgames.com');
+    expect(url).toContain('start=10&count=5');
+    expect(url).not.toContain('endTime');
+  });
+
+  it('adds endTime to the match IDs query when given', async () => {
+    http.get.mockReturnValue(of({ data: [] }));
+
+    await service.getMatchIdsByPuuid('puuid', 'americas', 'key', {
+      endTime: 1_700_000_000,
+    });
+
+    const url = (http.get.mock.calls as string[][])[0][0];
+    expect(url).toContain('endTime=1700000000');
+  });
+
+  it('maps a request timeout to 504 Gateway Timeout', async () => {
+    http.get.mockReturnValue(
+      throwError(() => ({ isAxiosError: true, code: 'ECONNABORTED' })),
+    );
+
+    await expect(
+      service.getMatchById('NA1_1', 'americas', 'key'),
+    ).rejects.toMatchObject({ status: HttpStatus.GATEWAY_TIMEOUT });
+  });
+
   it('maps other errors to a 502 Bad Gateway', async () => {
     http.get.mockReturnValue(throwError(() => axiosError(500)));
 

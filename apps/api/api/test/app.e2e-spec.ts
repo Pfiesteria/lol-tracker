@@ -16,9 +16,11 @@ describe('AppController (e2e)', () => {
     await app.init();
   });
 
-  it('/ (GET)', () => {
+  // Boots the full AppModule, so it needs DATABASE_URL and RIOT_API_KEY set
+  // and a reachable Postgres.
+  it('/health (GET)', () => {
     return request(app.getHttpServer())
-      .get('/')
+      .get('/health')
       .expect(200)
       .expect({ ok: true });
   });

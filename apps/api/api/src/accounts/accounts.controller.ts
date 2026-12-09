@@ -13,8 +13,16 @@ import { ApiBody, ApiTags } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateAccountDto } from './dto/create-account.dto';
+import {
+  DEFAULT_PAGE_SIZE,
+  LoadMoreMatchesQueryDto,
+  MatchesQueryDto,
+} from './dto/matches-query.dto';
 import { RiotService } from '../riot/riot.service';
 import { MatchSyncService } from '../match-sync/match-sync.service';
+
+// How many matches are synced when an account is looked up or synced.
+const SYNC_COUNT = 10;
 
 @ApiTags('accounts')
 @Controller('accounts')
@@ -66,8 +74,18 @@ export class AccountsController {
       },
     });
 
-    // Load the most recent matches as soon as an account is looked up.
-    await this.matchSync.syncRecentMatches(saved.puuid, 10);
+    // Load the most recent matches as soon as an account is looked up. A sync
+    // failure (e.g. a Riot rate limit) shouldn't fail the lookup itself: the
+    // account is saved, and the dashboard's Sync button can retry.
+    try {
+      await this.matchSync.syncRecentMatches(saved, { count: SYNC_COUNT });
+    } catch (err) {
+      this.logger.warn(
+        `Initial sync failed for account ${saved.id}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
 
     return saved;
   }
@@ -76,11 +94,12 @@ export class AccountsController {
   async syncAccount(@Param('id') id: string) {
     const account = await this.prisma.riotAccount.findUnique({
       where: { id },
+      select: { id: true, puuid: true, region: true },
     });
 
     if (!account) throw new NotFoundException('Account not found');
 
-    return this.matchSync.syncRecentMatches(account.puuid, 10);
+    return this.matchSync.syncRecentMatches(account, { count: SYNC_COUNT });
   }
 
   @Get(':id')
@@ -193,9 +212,16 @@ export class AccountsController {
   }
 
   // Reads a page of an account's matches from the database, newest first.
-  private async readMatchesPage(id: string, take: number, skip: number) {
+  // `before` limits it to matches that started before that time.
+  private async readMatchesPage(
+    id: string,
+    { take, skip = 0, before }: { take: number; skip?: number; before?: Date },
+  ) {
     const rows = await this.prisma.matchParticipant.findMany({
-      where: { riotAccId: id },
+      where: {
+        riotAccId: id,
+        ...(before ? { match: { gameStartAt: { lt: before } } } : {}),
+      },
       select: {
         matchId: true,
         championId: true,
@@ -242,8 +268,7 @@ export class AccountsController {
   @Get(':id/matches')
   async getRecentMatches(
     @Param('id') id: string,
-    @Query('limit') limit?: string,
-    @Query('offset') offset?: string,
+    @Query() query: MatchesQueryDto,
   ) {
     const account = await this.prisma.riotAccount.findUnique({
       where: { id },
@@ -252,13 +277,13 @@ export class AccountsController {
 
     if (!account) throw new NotFoundException('Account not found');
 
-    // Clamp pagination params to safe ranges.
-    const take = Math.min(Math.max(Number(limit) || 10, 1), 50);
-    const skip = Math.max(Number(offset) || 0, 0);
-
     const [total, matches] = await Promise.all([
       this.prisma.matchParticipant.count({ where: { riotAccId: id } }),
-      this.readMatchesPage(id, take, skip),
+      this.readMatchesPage(id, {
+        take: query.limit ?? DEFAULT_PAGE_SIZE,
+        skip: query.offset ?? 0,
+        before: query.before ? new Date(query.before) : undefined,
+      }),
     ]);
 
     return { accountId: id, total, matches };
@@ -316,35 +341,38 @@ export class AccountsController {
     };
   }
 
-  // Pulls the next page of matches from Riot, persists them, and returns them.
-  // `offset` is how many of the player's matches the client already has.
+  // Returns the next page of matches older than the `before` cursor.
+  // Riot is asked for the IDs in that window first, so a gap in what the
+  // database holds (e.g. games played between syncs) is filled before reading.
+  // Matches already stored are not downloaded again.
   @Post(':id/matches/load-more')
   async loadMoreMatches(
     @Param('id') id: string,
-    @Query('limit') limit?: string,
-    @Query('offset') offset?: string,
+    @Query() query: LoadMoreMatchesQueryDto,
   ) {
     const account = await this.prisma.riotAccount.findUnique({
       where: { id },
-      select: { id: true, puuid: true },
+      select: { id: true, puuid: true, region: true },
     });
 
     if (!account) throw new NotFoundException('Account not found');
 
-    const take = Math.min(Math.max(Number(limit) || 10, 1), 50);
-    const skip = Math.max(Number(offset) || 0, 0);
+    const take = query.limit ?? DEFAULT_PAGE_SIZE;
+    const before = query.before ? new Date(query.before) : undefined;
 
-    // Fetch the next slice of the player's history from Riot and persist it.
-    const sync = await this.matchSync.syncRecentMatches(
-      account.puuid,
-      take,
-      skip,
-    );
+    const sync = await this.matchSync.syncRecentMatches(account, {
+      count: take,
+      endTime: before ? Math.floor(before.getTime() / 1000) : undefined,
+    });
 
-    const matches = await this.readMatchesPage(id, take, skip);
+    const [total, matches] = await Promise.all([
+      this.prisma.matchParticipant.count({ where: { riotAccId: id } }),
+      this.readMatchesPage(id, { take, before }),
+    ]);
 
     return {
       accountId: id,
+      total,
       matches,
       // A full page back from Riot means there is likely more history to load.
       hasMore: sync.matchCountFetched === take,

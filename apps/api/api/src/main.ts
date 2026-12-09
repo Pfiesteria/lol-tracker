@@ -1,27 +1,27 @@
 import { NestFactory } from '@nestjs/core';
-import { ValidationPipe } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { AppModule } from './app.module';
+import { createValidationPipe } from './validation';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
-  const isProduction = process.env.NODE_ENV === 'production';
+  // Run onModuleDestroy hooks (e.g. Prisma disconnect) on SIGTERM/SIGINT.
+  app.enableShutdownHooks();
+
+  // Read through ConfigService so the Joi-validated values and defaults apply.
+  const config = app.get(ConfigService);
+  const isProduction = config.get<string>('NODE_ENV') === 'production';
 
   // Restrict cross-origin access to the configured web origin(s).
-  const corsOrigin = process.env.CORS_ORIGIN ?? 'http://localhost:3000';
+  const corsOrigin = config.get<string>('CORS_ORIGIN', 'http://localhost:3000');
   app.enableCors({
     origin: corsOrigin.split(',').map((o) => o.trim()),
   });
 
-  // Validate and strip request bodies against the DTO decorators.
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      forbidNonWhitelisted: true,
-      transform: true,
-    }),
-  );
+  // Validate and strip request bodies and queries against the DTO decorators.
+  app.useGlobalPipes(createValidationPipe());
 
   // Only expose interactive API docs outside production.
   if (!isProduction) {
@@ -35,7 +35,6 @@ async function bootstrap() {
     SwaggerModule.setup('docs', app, document);
   }
 
-  const port = Number(process.env.PORT) || 3001;
-  await app.listen(port);
+  await app.listen(config.get<number>('PORT', 3001));
 }
 void bootstrap();

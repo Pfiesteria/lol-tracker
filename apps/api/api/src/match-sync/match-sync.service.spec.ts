@@ -1,38 +1,76 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { HttpException, HttpStatus } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { MatchIngestStatus } from '@repo/db';
-import { MatchSyncService } from './match-sync.service';
+import { MatchSyncService, SyncTarget } from './match-sync.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { RiotService } from '../riot/riot.service';
 
 describe('MatchSyncService', () => {
   let service: MatchSyncService;
   let prisma: {
-    match: { findUnique: jest.Mock; upsert: jest.Mock };
+    match: {
+      findMany: jest.Mock;
+      findUnique: jest.Mock;
+      upsert: jest.Mock;
+      updateMany: jest.Mock;
+      createMany: jest.Mock;
+    };
     riotAccount: { findMany: jest.Mock };
     matchParticipant: { upsert: jest.Mock };
+    $transaction: jest.Mock;
   };
   let riot: { getMatchIdsByPuuid: jest.Mock; getMatchById: jest.Mock };
   let config: { get: jest.Mock };
+
+  const account: SyncTarget = { id: 'acc1', puuid: 'puuid', region: 'europe' };
+
+  const participant = {
+    puuid: 'puuid',
+    championId: 103,
+    teamId: 100,
+    win: true,
+    kills: 5,
+    deaths: 2,
+    assists: 7,
+    lane: 'MIDDLE',
+    role: 'SOLO',
+  };
 
   const matchData = {
     info: {
       gameStartTimestamp: 1_700_000_000_000,
       gameDuration: 1800,
       queueId: 420,
-      gameVersion: '14.1.1',
-      participants: [],
+      gameVersion: '14.1.555.5000',
+      participants: [participant, { ...participant, puuid: 'stranger' }],
     },
   };
 
+  const rateLimited = () =>
+    new HttpException(
+      'Riot API rate limit exceeded',
+      HttpStatus.TOO_MANY_REQUESTS,
+    );
+
   beforeEach(async () => {
     prisma = {
-      match: { findUnique: jest.fn(), upsert: jest.fn().mockResolvedValue({}) },
-      riotAccount: { findMany: jest.fn().mockResolvedValue([]) },
+      match: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findUnique: jest.fn(),
+        upsert: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      riotAccount: {
+        findMany: jest.fn().mockResolvedValue([{ id: 'acc1', puuid: 'puuid' }]),
+      },
       matchParticipant: { upsert: jest.fn().mockResolvedValue({}) },
+      // Interactive transactions run the callback against the same mock.
+      $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(prisma)),
     };
     riot = {
-      getMatchIdsByPuuid: jest.fn().mockResolvedValue(['NA1_1']),
+      getMatchIdsByPuuid: jest.fn().mockResolvedValue(['EUW1_1']),
       getMatchById: jest.fn().mockResolvedValue(matchData),
     };
     config = {
@@ -57,41 +95,232 @@ describe('MatchSyncService', () => {
     expect(service).toBeDefined();
   });
 
-  it('counts a brand-new match as created (existence checked before upsert)', async () => {
-    prisma.match.findUnique.mockResolvedValue(null);
+  describe('routing', () => {
+    it("uses the account's own region rather than the configured default", async () => {
+      await service.syncRecentMatches(account);
 
-    const result = await service.syncRecentMatches('puuid');
+      expect(riot.getMatchIdsByPuuid).toHaveBeenCalledWith(
+        'puuid',
+        'europe',
+        'test-key',
+        { start: 0, count: 10, endTime: undefined },
+      );
+      expect(riot.getMatchById).toHaveBeenCalledWith(
+        'EUW1_1',
+        'europe',
+        'test-key',
+      );
+    });
 
-    // Existence must be checked before the upsert, otherwise this is always 0.
-    expect(prisma.match.findUnique).toHaveBeenCalledTimes(1);
-    expect(result.createdMatches).toBe(1);
-    expect(result.updatedMatches).toBe(0);
-    expect(result.failedMatches).toBe(0);
+    it('falls back to RIOT_REGION_ROUTING for a legacy, non-routing region', async () => {
+      await service.syncRecentMatches({ ...account, region: 'na1' });
+
+      expect((riot.getMatchIdsByPuuid.mock.calls as unknown[][])[0][1]).toBe(
+        'americas',
+      );
+    });
+
+    it('passes count, start and endTime through to Riot', async () => {
+      await service.syncRecentMatches(account, {
+        count: 20,
+        start: 5,
+        endTime: 1_700_000_000,
+      });
+
+      expect((riot.getMatchIdsByPuuid.mock.calls as unknown[][])[0][3]).toEqual(
+        {
+          start: 5,
+          count: 20,
+          endTime: 1_700_000_000,
+        },
+      );
+    });
   });
 
-  it('counts a pre-existing match as updated', async () => {
-    prisma.match.findUnique.mockResolvedValue({ id: 'NA1_1' });
+  describe('ingesting new matches', () => {
+    it('counts a brand-new match as created and stores parsed fields', async () => {
+      const result = await service.syncRecentMatches(account);
 
-    const result = await service.syncRecentMatches('puuid');
+      expect(result.createdMatches).toBe(1);
+      expect(result.updatedMatches).toBe(0);
+      expect(result.failedMatches).toBe(0);
 
-    expect(result.createdMatches).toBe(0);
-    expect(result.updatedMatches).toBe(1);
+      const upsert = (prisma.match.upsert.mock.calls as unknown[][])[0][0] as {
+        create: { gameStartAt: Date; patch: string; status: string };
+      };
+      expect(upsert.create.gameStartAt).toEqual(new Date(1_700_000_000_000));
+      expect(upsert.create.patch).toBe('14.1');
+      expect(upsert.create.status).toBe(MatchIngestStatus.INGESTED);
+    });
+
+    it('writes participant rows only for tracked accounts', async () => {
+      const result = await service.syncRecentMatches(account);
+
+      expect(prisma.matchParticipant.upsert).toHaveBeenCalledTimes(1);
+      expect(result.participantsProcessed).toBe(1);
+    });
+
+    it('writes the match and its participants in one transaction', async () => {
+      await service.syncRecentMatches(account);
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('counts a previously FAILED match as updated when it now succeeds', async () => {
+      prisma.match.findMany.mockResolvedValue([
+        { id: 'EUW1_1', status: MatchIngestStatus.FAILED, participants: [] },
+      ]);
+
+      const result = await service.syncRecentMatches(account);
+
+      expect(riot.getMatchById).toHaveBeenCalledTimes(1);
+      expect(result.updatedMatches).toBe(1);
+      expect(result.createdMatches).toBe(0);
+    });
+
+    it('returns early without touching the database when Riot has no matches', async () => {
+      riot.getMatchIdsByPuuid.mockResolvedValue([]);
+
+      const result = await service.syncRecentMatches(account);
+
+      expect(result.matchCountFetched).toBe(0);
+      expect(prisma.match.findMany).not.toHaveBeenCalled();
+    });
   });
 
-  it('marks a match FAILED and continues when Riot fetch throws', async () => {
-    prisma.match.findUnique.mockResolvedValue(null);
-    riot.getMatchById.mockRejectedValue(new Error('boom'));
+  describe('matches already ingested', () => {
+    it('skips them without downloading them again', async () => {
+      prisma.match.findMany.mockResolvedValue([
+        {
+          id: 'EUW1_1',
+          status: MatchIngestStatus.INGESTED,
+          participants: [{ id: 'p1' }],
+        },
+      ]);
 
-    const result = await service.syncRecentMatches('puuid');
+      const result = await service.syncRecentMatches(account);
 
-    expect(result.failedMatches).toBe(1);
-    expect(result.createdMatches).toBe(0);
-    // The failure is recorded with FAILED status + lastError.
-    const calls = prisma.match.upsert.mock.calls as Array<
-      [{ create: { status: MatchIngestStatus; lastError: string } }]
-    >;
-    const failCall = calls[0][0];
-    expect(failCall.create.status).toBe(MatchIngestStatus.FAILED);
-    expect(failCall.create.lastError).toBe('boom');
+      expect(riot.getMatchById).not.toHaveBeenCalled();
+      expect(prisma.match.upsert).not.toHaveBeenCalled();
+      expect(result.skippedMatches).toBe(1);
+      expect(result.participantsProcessed).toBe(0);
+    });
+
+    it('credits the account from the stored payload when it has no row yet', async () => {
+      prisma.match.findMany.mockResolvedValue([
+        { id: 'EUW1_1', status: MatchIngestStatus.INGESTED, participants: [] },
+      ]);
+      prisma.match.findUnique.mockResolvedValue({ raw: matchData });
+
+      const result = await service.syncRecentMatches(account);
+
+      expect(riot.getMatchById).not.toHaveBeenCalled();
+      expect(prisma.matchParticipant.upsert).toHaveBeenCalledTimes(1);
+      expect(result.skippedMatches).toBe(1);
+      expect(result.participantsProcessed).toBe(1);
+    });
+  });
+
+  describe('failures', () => {
+    it('marks a match FAILED and continues when Riot fetch throws', async () => {
+      riot.getMatchIdsByPuuid.mockResolvedValue(['EUW1_1', 'EUW1_2']);
+      riot.getMatchById
+        .mockRejectedValueOnce(new Error('boom'))
+        .mockResolvedValueOnce(matchData);
+
+      const result = await service.syncRecentMatches(account);
+
+      expect(result.failedMatches).toBe(1);
+      expect(result.createdMatches).toBe(1);
+      expect(prisma.match.createMany).toHaveBeenCalledWith({
+        data: [
+          { id: 'EUW1_1', status: MatchIngestStatus.FAILED, lastError: 'boom' },
+        ],
+        skipDuplicates: true,
+      });
+    });
+
+    it('never downgrades an INGESTED match when recording a failure', async () => {
+      riot.getMatchById.mockRejectedValue(new Error('boom'));
+
+      await service.syncRecentMatches(account);
+
+      expect(prisma.match.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'EUW1_1',
+          status: { not: MatchIngestStatus.INGESTED },
+        },
+        data: { status: MatchIngestStatus.FAILED, lastError: 'boom' },
+      });
+      // The fallback insert ignores a row that already exists.
+      const createArgs = (
+        prisma.match.createMany.mock.calls as unknown[][]
+      )[0][0] as {
+        skipDuplicates: boolean;
+      };
+      expect(createArgs.skipDuplicates).toBe(true);
+    });
+
+    it('updates an existing non-ingested row instead of inserting', async () => {
+      riot.getMatchById.mockRejectedValue(new Error('boom'));
+      prisma.match.updateMany.mockResolvedValue({ count: 1 });
+
+      await service.syncRecentMatches(account);
+
+      expect(prisma.match.createMany).not.toHaveBeenCalled();
+    });
+
+    it('rejects a payload with no start time instead of storing a 1970 date', async () => {
+      riot.getMatchById.mockResolvedValue({
+        info: { ...matchData.info, gameStartTimestamp: undefined },
+      });
+
+      const result = await service.syncRecentMatches(account);
+
+      expect(result.failedMatches).toBe(1);
+      expect(prisma.match.upsert).not.toHaveBeenCalled();
+    });
+
+    it('rejects a tracked participant with missing stats', async () => {
+      riot.getMatchById.mockResolvedValue({
+        info: {
+          ...matchData.info,
+          participants: [{ puuid: 'puuid', championId: 103 }],
+        },
+      });
+
+      const result = await service.syncRecentMatches(account);
+
+      expect(result.failedMatches).toBe(1);
+      expect(result.createdMatches).toBe(0);
+    });
+
+    it('stops at a rate limit without marking anything FAILED', async () => {
+      riot.getMatchIdsByPuuid.mockResolvedValue(['EUW1_1', 'EUW1_2']);
+      riot.getMatchById.mockRejectedValue(rateLimited());
+
+      await expect(service.syncRecentMatches(account)).rejects.toMatchObject({
+        status: HttpStatus.TOO_MANY_REQUESTS,
+      });
+
+      expect(riot.getMatchById).toHaveBeenCalledTimes(1);
+      expect(prisma.match.updateMany).not.toHaveBeenCalled();
+      expect(prisma.match.createMany).not.toHaveBeenCalled();
+    });
+
+    it('stops at an invalid API key (403) as well', async () => {
+      riot.getMatchIdsByPuuid.mockResolvedValue(['EUW1_1', 'EUW1_2']);
+      riot.getMatchById.mockRejectedValue(
+        new HttpException(
+          'Invalid or expired Riot API key',
+          HttpStatus.FORBIDDEN,
+        ),
+      );
+
+      await expect(service.syncRecentMatches(account)).rejects.toMatchObject({
+        status: HttpStatus.FORBIDDEN,
+      });
+      expect(riot.getMatchById).toHaveBeenCalledTimes(1);
+    });
   });
 });

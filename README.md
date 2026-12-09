@@ -68,11 +68,15 @@ and will refuse to boot if `DATABASE_URL` or `RIOT_API_KEY` is missing.
 
 ```bash
 pnpm build        # build all apps
-pnpm lint         # lint all workspaces
+pnpm typecheck    # type-check all workspaces
+pnpm lint         # lint all workspaces (pnpm lint:fix to auto-fix)
 pnpm test         # API unit tests
 pnpm db:migrate   # create/apply a Prisma migration
 pnpm db:studio    # open Prisma Studio
 ```
+
+CI (`.github/workflows/ci.yml`) runs `db:generate`, `typecheck`, `lint`, `test` and
+`build` on every push to `master` and on pull requests.
 
 ## Roadmap
 

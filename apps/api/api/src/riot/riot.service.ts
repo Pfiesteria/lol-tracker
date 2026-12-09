@@ -39,11 +39,26 @@ export type RiotMatchV5 = {
 // This is what an account's `region` is validated against (see CreateAccountDto).
 export const REGIONAL_ROUTES = ['americas', 'europe', 'asia', 'sea'] as const;
 
+export type RegionalRoute = (typeof REGIONAL_ROUTES)[number];
+
+export function isRegionalRoute(value: string): value is RegionalRoute {
+  return (REGIONAL_ROUTES as readonly string[]).includes(value);
+}
+
 // Normalizes a caller-supplied region to a valid regional routing value.
 function toRegionalRouting(region: string): string {
   const r = region.toLowerCase();
-  return (REGIONAL_ROUTES as readonly string[]).includes(r) ? r : 'americas';
+  return isRegionalRoute(r) ? r : 'americas';
 }
+
+export type MatchIdsQuery = {
+  // Offset into the player's history (0 = most recent).
+  start?: number;
+  // How many IDs to return (Riot allows up to 100).
+  count?: number;
+  // Only matches played at or before this time, in epoch seconds.
+  endTime?: number;
+};
 
 @Injectable()
 export class RiotService {
@@ -56,6 +71,18 @@ export class RiotService {
   private toRiotHttpException(err: unknown, fallbackMessage: string): never {
     const error = err as AxiosError;
     const status = error.response?.status;
+
+    // No response at all because the request hit the HttpModule timeout.
+    if (
+      !error.response &&
+      (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT')
+    ) {
+      this.logger.warn(`${fallbackMessage} (timed out)`);
+      throw new HttpException(
+        `${fallbackMessage}: Riot API timed out`,
+        HttpStatus.GATEWAY_TIMEOUT,
+      );
+    }
 
     if (status === 403) {
       throw new HttpException(
@@ -115,17 +142,22 @@ export class RiotService {
     }
   }
 
-  //Gets match IDs for the account with the given puuid
+  //Gets match IDs for the account with the given puuid, newest first.
   async getMatchIdsByPuuid(
     puuid: string,
     regionRouting: string,
     apiKey: string,
-    start = 0,
-    count = 20,
+    { start = 0, count = 20, endTime }: MatchIdsQuery = {},
   ): Promise<string[]> {
+    const params = new URLSearchParams({
+      start: String(start),
+      count: String(count),
+    });
+    if (endTime !== undefined) params.set('endTime', String(endTime));
+
     const url = `https://${regionRouting}.api.riotgames.com/lol/match/v5/matches/by-puuid/${encodeURIComponent(
       puuid,
-    )}/ids?start=${start}&count=${count}`;
+    )}/ids?${params.toString()}`;
 
     try {
       const response = await firstValueFrom(

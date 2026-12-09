@@ -64,6 +64,8 @@ export type MatchesResponse = {
 
 export type LoadMoreResponse = {
   accountId: string;
+  // How many matches the database holds for the account after loading.
+  total: number;
   matches: MatchSummary[];
   hasMore: boolean;
 };
@@ -73,6 +75,7 @@ export type SyncResult = {
   matchCountFetched: number;
   createdMatches: number;
   updatedMatches: number;
+  skippedMatches: number;
   failedMatches: number;
   participantsProcessed: number;
 };
@@ -98,11 +101,27 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   });
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || `API Error ${res.status}`);
+    throw new Error(await readErrorMessage(res));
   }
 
   return res.json();
+}
+
+// Nest error bodies look like {"statusCode":404,"message":"...","error":"..."};
+// validation errors carry an array of messages. Shows just the message.
+async function readErrorMessage(res: Response): Promise<string> {
+  const fallback = `Request failed (${res.status})`;
+  const text = await res.text();
+
+  try {
+    const body = JSON.parse(text) as { message?: unknown };
+    if (Array.isArray(body.message)) return body.message.join(", ");
+    if (typeof body.message === "string" && body.message) return body.message;
+  } catch {
+    // Not JSON, e.g. an HTML error page from the proxy: don't show it raw.
+  }
+
+  return fallback;
 }
 
 export const api = {
@@ -148,12 +167,11 @@ export const api = {
     );
   },
 
-  // Pulls the next page of matches from Riot, persists them, and returns them.
-  loadMoreMatches(accountId: string, limit = 10, offset = 0) {
-    const params = new URLSearchParams({
-      limit: String(limit),
-      offset: String(offset),
-    });
+  // Loads the next page of matches older than `before` (the gameStartAt of the
+  // oldest match already shown), pulling any missing ones from Riot first.
+  loadMoreMatches(accountId: string, limit = 10, before?: string) {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (before) params.set("before", before);
     return apiFetch<LoadMoreResponse>(
       `/accounts/${accountId}/matches/load-more?${params.toString()}`,
       { method: "POST" },
