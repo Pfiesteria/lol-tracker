@@ -20,6 +20,12 @@ export function championIconUrl(version: string, image: string): string {
   return `${DDRAGON_BASE}/cdn/${version}/img/champion/${image}`;
 }
 
+// Profile icons are never removed, so the newest version has every one
+// but the very newest.
+export function profileIconUrl(version: string, iconId: number): string {
+  return `${DDRAGON_BASE}/cdn/${version}/img/profileicon/${iconId}.png`;
+}
+
 export function itemIconUrl(version: string, itemId: number): string {
   return `${DDRAGON_BASE}/cdn/${version}/img/item/${itemId}.png`;
 }

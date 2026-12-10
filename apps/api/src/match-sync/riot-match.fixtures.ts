@@ -15,6 +15,7 @@ export function riotPlayer(
     puuid: `puuid-${n}`,
     riotIdGameName: `Player${n}`,
     riotIdTagline: 'TAG',
+    profileIcon: n,
     championId: 100 + n,
     championName: `Champion${n}`,
     teamId: n <= 5 ? 100 : 200,

@@ -19,7 +19,7 @@ export type AccountRef = {
   lastSyncedAt: Date | null;
 };
 
-function toAccount(row: RiotAccount): Account {
+function toAccount(row: RiotAccount, profileIconId: number | null): Account {
   return {
     id: row.id,
     puuid: row.puuid,
@@ -27,6 +27,7 @@ function toAccount(row: RiotAccount): Account {
     tagLine: row.tagLine,
     region: row.region,
     platform: row.platform,
+    profileIconId,
     lastSyncedAt: row.lastSyncedAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -77,7 +78,7 @@ export class AccountsService {
       );
     }
 
-    return { ...toAccount(saved), syncJobId };
+    return { ...(await this.toAccount(saved)), syncJobId };
   }
 
   // The account plus the sync queued or running for it, so the dashboard can
@@ -86,8 +87,11 @@ export class AccountsService {
     const row = await this.prisma.riotAccount.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Account not found');
 
-    const activeSyncJobId = await this.syncJobs.activeSyncJobId(id);
-    return { ...toAccount(row), activeSyncJobId };
+    const [account, activeSyncJobId] = await Promise.all([
+      this.toAccount(row),
+      this.syncJobs.activeSyncJobId(id),
+    ]);
+    return { ...account, activeSyncJobId };
   }
 
   // The tracked account with this Riot ID, compared without regard to case,
@@ -107,8 +111,11 @@ export class AccountsService {
     });
     if (!row) throw new NotFoundException('Account not found');
 
-    const activeSyncJobId = await this.syncJobs.activeSyncJobId(row.id);
-    return { ...toAccount(row), activeSyncJobId };
+    const [account, activeSyncJobId] = await Promise.all([
+      this.toAccount(row),
+      this.syncJobs.activeSyncJobId(row.id),
+    ]);
+    return { ...account, activeSyncJobId };
   }
 
   // The accounts with these IDs, in the order given. Unknown IDs are left
@@ -119,10 +126,28 @@ export class AccountsService {
       where: { id: { in: ids } },
     });
     const byId = new Map(rows.map((row) => [row.id, row]));
-    return ids.flatMap((id) => {
+    const found = ids.flatMap((id) => {
       const row = byId.get(id);
-      return row ? [toAccount(row)] : [];
+      return row ? [row] : [];
     });
+    return Promise.all(found.map((row) => this.toAccount(row)));
+  }
+
+  // The account as the API returns it, with its profile icon.
+  private async toAccount(row: RiotAccount): Promise<Account> {
+    return toAccount(row, await this.profileIcon(row.puuid));
+  }
+
+  // The icon from the player's newest stored game that has one, so it
+  // follows them when they change it and play again. Served by the
+  // (puuid, gameStartAt) index.
+  private async profileIcon(puuid: string): Promise<number | null> {
+    const newest = await this.prisma.matchParticipant.findFirst({
+      where: { puuid, profileIconId: { not: null } },
+      orderBy: [{ gameStartAt: 'desc' }, { matchId: 'desc' }],
+      select: { profileIconId: true },
+    });
+    return newest?.profileIconId ?? null;
   }
 
   async findOrThrow(id: string): Promise<AccountRef> {

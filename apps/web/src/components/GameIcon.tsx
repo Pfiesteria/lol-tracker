@@ -1,19 +1,22 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
-// A DataDragon image. Shows a plain square instead when there is no URL or
-// the image fails to load (e.g. an item DataDragon doesn't have).
+// A DataDragon image. Shows `fallback`, or a plain square, instead when
+// there is no URL or the image fails to load (e.g. an item DataDragon
+// doesn't have).
 export function GameIcon({
   src,
   alt,
   size,
   className = "",
+  fallback,
 }: {
   src: string | null;
   alt: string;
   size: number;
   className?: string;
+  fallback?: ReactNode;
 }) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const style = { width: size, height: size };
@@ -21,6 +24,7 @@ export function GameIcon({
   const shape = className.includes("rounded-") ? "" : "rounded-md";
 
   if (!src || failedSrc === src) {
+    if (fallback) return fallback;
     return (
       <span
         role="img"

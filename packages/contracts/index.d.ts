@@ -13,6 +13,9 @@ export type Account = {
   region: string;
   // Platform the account plays on (e.g. NA1); null until it has synced matches.
   platform: string | null;
+  // The profile icon from the player's newest stored game (a DataDragon
+  // profileicon ID); null until they have one.
+  profileIconId: number | null;
   // When the newest matches were last fetched from Riot; null until the first sync.
   lastSyncedAt: string | null;
   createdAt: string;

@@ -76,6 +76,8 @@ model MatchParticipant {
   puuid          String
   riotIdGameName String?
   riotIdTagline  String?
+  // The profile icon the player had in this game.
+  profileIconId  Int?
 
   championId   Int
   championName String?

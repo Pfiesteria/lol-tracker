@@ -9,7 +9,7 @@ import { useAccountSync, useStats } from "@/lib/queries";
 import { regionLabel } from "@/lib/riot-id";
 import { ErrorBanner } from "../ErrorBanner";
 import { RefreshIcon } from "../icons";
-import { PlayerInitial } from "../PlayerInitial";
+import { PlayerAvatar } from "../PlayerAvatar";
 import { ChampionTable } from "./ChampionTable";
 import { MatchList } from "./MatchList";
 import { SummaryCard } from "./SummaryCard";
@@ -26,7 +26,11 @@ export function PlayerDashboard({ account }: { account: AccountDetails }) {
   return (
     <main className="mx-auto flex max-w-300 flex-col gap-5 px-6 pt-6 pb-10">
       <section className="flex flex-wrap items-center gap-x-5 gap-y-4 rounded-2xl border border-line bg-surface px-6 py-5">
-        <PlayerInitial name={account.gameName} size="lg" />
+        <PlayerAvatar
+          name={account.gameName}
+          profileIconId={account.profileIconId}
+          size="lg"
+        />
         <div className="flex min-w-0 flex-[1_1_15rem] flex-col gap-2">
           <h1 className="font-display text-[30px] leading-tight font-bold break-words">
             {account.gameName}{" "}

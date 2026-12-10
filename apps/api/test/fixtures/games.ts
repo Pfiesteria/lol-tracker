@@ -51,8 +51,22 @@ export const olderGame = () =>
     0,
   );
 
-// Newer than the recent games: another win.
-export const newerGame = () => game('NA1_1004', summonersRiftGame(), 4);
+// The tracked player's profile icon in the recent and older games (the
+// fixtures give player n icon n), and the one they changed to before the
+// newer game.
+export const PLAYER_ICON = 1;
+export const NEW_PLAYER_ICON = 29;
+
+// Newer than the recent games: another win, with the new icon.
+export const newerGame = () => {
+  const match = game('NA1_1004', summonersRiftGame(), 4);
+  const [player, ...others] = match.info.participants;
+  match.info.participants = [
+    { ...player, profileIcon: NEW_PLAYER_ICON },
+    ...others,
+  ];
+  return match;
+};
 
 // Stores the tracked account and the recent and older games the way a parser
 // upgrade leaves them: payload kept, nothing derived (parseVersion 0). The

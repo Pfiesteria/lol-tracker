@@ -8,7 +8,7 @@ import { resultOf } from "@/lib/results";
 import { formatRiotId, playerPath, regionLabel } from "@/lib/riot-id";
 import { useChampionName } from "../game-icons";
 import { CloseIcon } from "../icons";
-import { PlayerInitial } from "../PlayerInitial";
+import { PlayerAvatar } from "../PlayerAvatar";
 import { ResultChip } from "../ResultChip";
 
 // One of this browser's players: their record and last game, linking to
@@ -29,7 +29,11 @@ export function PlayerCard({
         className="flex h-full flex-col gap-3.5 rounded-2xl border border-line bg-surface p-4.5 text-ink hover:border-plum hover:text-ink"
       >
         <span className="flex items-center gap-3 pr-9">
-          <PlayerInitial name={account.gameName} size="md" />
+          <PlayerAvatar
+            name={account.gameName}
+            profileIconId={account.profileIconId}
+            size="md"
+          />
           <span className="flex min-w-0 flex-col gap-0.5">
             <span className="truncate text-base font-bold">
               {account.gameName}

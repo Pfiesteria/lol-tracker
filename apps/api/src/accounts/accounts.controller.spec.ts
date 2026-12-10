@@ -259,6 +259,16 @@ describe('AccountsController', () => {
           { puuid: 'puuid-a2', win: true, _count: { _all: 3 } },
           { puuid: 'puuid-a2', win: false, _count: { _all: 1 } },
         ]);
+        // a2 has an icon; neither has a last game to show.
+        prisma.matchParticipant.findFirst.mockImplementation(
+          (query: { where: { puuid: string }; select: object }) =>
+            Promise.resolve(
+              'profileIconId' in query.select &&
+                query.where.puuid === 'puuid-a2'
+                ? { profileIconId: 7 }
+                : null,
+            ),
+        );
 
         const res = await request(app.getHttpServer())
           .get('/accounts/overview?ids=a2,missing,a1,a2')
@@ -266,7 +276,7 @@ describe('AccountsController', () => {
 
         const body = res.body as {
           players: {
-            account: { id: string };
+            account: { id: string; profileIconId: number | null };
             totalGames: number;
             winRatePercent: number;
             lastGame: unknown;
@@ -274,6 +284,10 @@ describe('AccountsController', () => {
           latestGames: unknown[];
         };
         expect(body.players.map((p) => p.account.id)).toEqual(['a2', 'a1']);
+        expect(body.players.map((p) => p.account.profileIconId)).toEqual([
+          7,
+          null,
+        ]);
         expect(body.players[0]).toMatchObject({
           totalGames: 4,
           winRatePercent: 75,

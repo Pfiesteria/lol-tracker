@@ -4,7 +4,7 @@ import type { RiotMatch, RiotParticipant } from '../riot/riot.schemas';
 // Bump whenever the columns derived from a match's payload change. Stored
 // matches with an older version are rebuilt from their payload by the
 // reparse job, without calling Riot.
-export const PARSER_VERSION = 1;
+export const PARSER_VERSION = 2;
 
 // The payload lacks something every stored match needs.
 export class MalformedMatchError extends Error {}
@@ -82,6 +82,8 @@ function parseParticipant(
     puuid: p.puuid,
     riotIdGameName: p.riotIdGameName || null,
     riotIdTagline: p.riotIdTagline || null,
+    // 0 is a real icon.
+    profileIconId: p.profileIcon ?? null,
 
     championId: p.championId!,
     championName: p.championName || null,

@@ -37,6 +37,7 @@ describe('parseMatch', () => {
         puuid: 'puuid-1',
         riotIdGameName: 'Player1',
         riotIdTagline: 'TAG',
+        profileIconId: 1,
         championId: 101,
         championName: 'Champion1',
         teamId: 100,
@@ -124,6 +125,7 @@ describe('parseMatch', () => {
     expect(match.platformId).toBeNull();
     expect(participants[0]).toMatchObject({
       riotIdGameName: null,
+      profileIconId: null,
       championName: null,
       position: null,
       remake: false,
@@ -138,6 +140,15 @@ describe('parseMatch', () => {
       primaryStyle: null,
       secondaryStyle: null,
     });
+  });
+
+  it('keeps profile icon 0, which is a real icon', () => {
+    const { participants } = parseMatch(
+      'NA1_1',
+      riotMatch([riotPlayer(1, { profileIcon: 0 })]),
+    );
+
+    expect(participants[0].profileIconId).toBe(0);
   });
 
   it('counts CS when only one of the minion figures is present', () => {

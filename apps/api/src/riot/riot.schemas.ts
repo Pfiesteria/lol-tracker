@@ -38,6 +38,7 @@ export const riotParticipantSchema = z.looseObject({
   participantId: optionalNumber,
   riotIdGameName: optionalString,
   riotIdTagline: optionalString,
+  profileIcon: optionalNumber,
   championId: optionalNumber,
   championName: optionalString,
   teamId: optionalNumber,

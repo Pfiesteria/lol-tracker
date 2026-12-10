@@ -13,7 +13,14 @@ import type {
 } from '@repo/contracts';
 import { PrismaClient } from '@repo/db';
 import request from 'supertest';
-import { newerGame, olderGame, PLAYER, recentGames } from './fixtures/games';
+import {
+  NEW_PLAYER_ICON,
+  newerGame,
+  olderGame,
+  PLAYER,
+  PLAYER_ICON,
+  recentGames,
+} from './fixtures/games';
 import {
   bodyOf,
   createTestApp,
@@ -70,6 +77,8 @@ describe('Tracking a player (e2e)', () => {
     // Riot's spelling of the name is kept.
     expect(created).toMatchObject({ gameName: 'Player1', tagLine: 'TAG' });
     expect(created.syncJobId).not.toBeNull();
+    // No games yet, so no icon.
+    expect(created.profileIconId).toBeNull();
 
     const job = await waitForJob(app, accountId, created.syncJobId!);
     expect(job.state).toBe('completed');
@@ -82,6 +91,7 @@ describe('Tracking a player (e2e)', () => {
     const account = await get<AccountDetails>(`/accounts/${accountId}`);
     expect(account.platform).toBe('NA1');
     expect(account.lastSyncedAt).not.toBeNull();
+    expect(account.profileIconId).toBe(PLAYER_ICON);
   });
 
   it('computes stats over the stored games', async () => {
@@ -127,7 +137,11 @@ describe('Tracking a player (e2e)', () => {
       '/accounts/lookup?gameName=PLAYER1&tagLine=tag',
     );
 
-    expect(found).toMatchObject({ id: accountId, gameName: 'Player1' });
+    expect(found).toMatchObject({
+      id: accountId,
+      gameName: 'Player1',
+      profileIconId: PLAYER_ICON,
+    });
   });
 
   it('serves every player of a game, Arena trios by placement', async () => {
@@ -230,6 +244,9 @@ describe('Tracking a player (e2e)', () => {
 
     const stats = await get<AccountStats>(`/accounts/${accountId}/stats`);
     expect(stats.totalGames).toBe(5);
+    // The newest game's icon is the account's icon.
+    const account = await get<AccountDetails>(`/accounts/${accountId}`);
+    expect(account.profileIconId).toBe(NEW_PLAYER_ICON);
   });
 
   it("gives the home page the player's record and latest games", async () => {
@@ -239,7 +256,11 @@ describe('Tracking a player (e2e)', () => {
 
     expect(overview.players).toHaveLength(1);
     expect(overview.players[0]).toMatchObject({
-      account: { id: accountId, gameName: PLAYER.gameName },
+      account: {
+        id: accountId,
+        gameName: PLAYER.gameName,
+        profileIconId: NEW_PLAYER_ICON,
+      },
       totalGames: 5,
       wins: 4,
       losses: 1,

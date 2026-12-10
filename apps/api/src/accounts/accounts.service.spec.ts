@@ -14,6 +14,7 @@ describe('AccountsService', () => {
       findFirst: jest.Mock;
       upsert: jest.Mock;
     };
+    matchParticipant: { findFirst: jest.Mock };
   };
   let syncJobs: {
     requestSync: jest.Mock;
@@ -34,9 +35,10 @@ describe('AccountsService', () => {
     createdAt: new Date('2026-11-01T00:00:00Z'),
     updatedAt: new Date('2026-12-02T00:00:00Z'),
   };
-  // The row as the API sends it.
+  // The row as the API sends it, with the icon from the newest game.
   const account = {
     ...row,
+    profileIconId: 4568,
     lastSyncedAt: '2026-12-01T00:00:00.000Z',
     createdAt: '2026-11-01T00:00:00.000Z',
     updatedAt: '2026-12-02T00:00:00.000Z',
@@ -55,6 +57,9 @@ describe('AccountsService', () => {
         findUnique: jest.fn().mockResolvedValue(row),
         findFirst: jest.fn().mockResolvedValue(row),
         upsert: jest.fn().mockResolvedValue(row),
+      },
+      matchParticipant: {
+        findFirst: jest.fn().mockResolvedValue({ profileIconId: 4568 }),
       },
     };
     syncJobs = {
@@ -142,6 +147,23 @@ describe('AccountsService', () => {
         ...account,
         activeSyncJobId: '5',
       });
+    });
+
+    it("takes the icon from the player's newest game that has one", async () => {
+      await service.getAccount('acc1');
+
+      expect(prisma.matchParticipant.findFirst).toHaveBeenCalledWith({
+        where: { puuid: 'p', profileIconId: { not: null } },
+        orderBy: [{ gameStartAt: 'desc' }, { matchId: 'desc' }],
+        select: { profileIconId: true },
+      });
+    });
+
+    it('has no icon before the first stored game', async () => {
+      prisma.matchParticipant.findFirst.mockResolvedValue(null);
+
+      const result = await service.getAccount('acc1');
+      expect(result.profileIconId).toBeNull();
     });
 
     it('sends a null lastSyncedAt for an account never synced', async () => {
