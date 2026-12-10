@@ -99,6 +99,52 @@ describe('StatsService', () => {
     });
   });
 
+  describe('records', () => {
+    const recordRow = (puuid: string, win: boolean, games: number) => ({
+      puuid,
+      win,
+      _count: { _all: games },
+    });
+
+    it("groups every player's games by player and result in one query", async () => {
+      await service.records(['p1', 'p2']);
+
+      expect(prisma.matchParticipant.groupBy).toHaveBeenCalledTimes(1);
+      expect(prisma.matchParticipant.groupBy).toHaveBeenCalledWith({
+        by: ['puuid', 'win'],
+        where: { puuid: { in: ['p1', 'p2'] } },
+        _count: { _all: true },
+      });
+    });
+
+    it('computes each record, with zeros for a player without games', async () => {
+      prisma.matchParticipant.groupBy.mockResolvedValue([
+        recordRow('p1', true, 2),
+        recordRow('p1', false, 1),
+      ]);
+
+      const records = await service.records(['p1', 'p2']);
+
+      expect(records.get('p1')).toEqual({
+        totalGames: 3,
+        wins: 2,
+        losses: 1,
+        winRatePercent: 66.67,
+      });
+      expect(records.get('p2')).toEqual({
+        totalGames: 0,
+        wins: 0,
+        losses: 0,
+        winRatePercent: 0,
+      });
+    });
+
+    it('makes no query for no players', async () => {
+      await expect(service.records([])).resolves.toEqual(new Map());
+      expect(prisma.matchParticipant.groupBy).not.toHaveBeenCalled();
+    });
+  });
+
   describe('champions', () => {
     const championRow = (championId: number, win: boolean, games: number) => ({
       championId,

@@ -5,6 +5,7 @@ import type {
   MatchDetail,
   MatchesPage,
   MatchPlayer,
+  MatchSummary,
   MatchTeam,
 } from '@repo/contracts';
 import { PrismaService } from '../prisma/prisma.service';
@@ -40,6 +41,39 @@ const PLAYER_GAME_STATS = {
   secondaryStyle: true,
 } satisfies Prisma.MatchParticipantSelect;
 
+// A game in a player's match list: their numbers plus the match's details.
+const SUMMARY_SELECT = {
+  ...PLAYER_GAME_STATS,
+  matchId: true,
+  queueId: true,
+  gameStartAt: true,
+  placement: true,
+  match: {
+    select: { durationSec: true, patch: true, gameMode: true },
+  },
+} satisfies Prisma.MatchParticipantSelect;
+
+type SummaryRow = Prisma.MatchParticipantGetPayload<{
+  select: typeof SUMMARY_SELECT;
+}>;
+
+// Newest first. The (puuid, gameStartAt) index serves it; the match ID only
+// breaks ties, so paging is stable.
+const NEWEST_FIRST = [
+  { gameStartAt: 'desc' },
+  { matchId: 'desc' },
+] satisfies Prisma.MatchParticipantOrderByWithRelationInput[];
+
+function toSummary({ match, gameStartAt, ...row }: SummaryRow): MatchSummary {
+  return {
+    ...row,
+    gameStartAt: gameStartAt.toISOString(),
+    durationSec: match.durationSec,
+    patch: match.patch,
+    gameMode: match.gameMode,
+  };
+}
+
 // Reads stored matches: one account's games, or every player of one game.
 @Injectable()
 export class MatchesService {
@@ -55,34 +89,51 @@ export class MatchesService {
       this.prisma.matchParticipant.count({ where: { puuid } }),
       this.prisma.matchParticipant.findMany({
         where: { puuid, ...(before ? { gameStartAt: { lt: before } } : {}) },
-        select: {
-          ...PLAYER_GAME_STATS,
-          matchId: true,
-          queueId: true,
-          gameStartAt: true,
-          match: {
-            select: { durationSec: true, patch: true, gameMode: true },
-          },
-        },
-        // Served by the (puuid, gameStartAt) index; the match ID only breaks
-        // ties, so paging is stable.
-        orderBy: [{ gameStartAt: 'desc' }, { matchId: 'desc' }],
+        select: SUMMARY_SELECT,
+        orderBy: NEWEST_FIRST,
         take: limit,
         skip: offset,
       }),
     ]);
 
-    return {
-      accountId: id,
-      total,
-      matches: rows.map(({ match, gameStartAt, ...row }) => ({
-        ...row,
-        gameStartAt: gameStartAt.toISOString(),
-        durationSec: match.durationSec,
-        patch: match.patch,
-        gameMode: match.gameMode,
-      })),
-    };
+    return { accountId: id, total, matches: rows.map(toSummary) };
+  }
+
+  // Each player's newest stored game, keyed by puuid; players without games
+  // are missing. One small indexed query per player.
+  async lastGames(puuids: string[]): Promise<Map<string, MatchSummary>> {
+    const rows = await Promise.all(
+      puuids.map((puuid) =>
+        this.prisma.matchParticipant.findFirst({
+          where: { puuid },
+          select: SUMMARY_SELECT,
+          orderBy: NEWEST_FIRST,
+        }),
+      ),
+    );
+
+    const games = new Map<string, MatchSummary>();
+    rows.forEach((row, i) => {
+      if (row) games.set(puuids[i], toSummary(row));
+    });
+    return games;
+  }
+
+  // The newest `limit` games played by any of the players, each with whose
+  // game it was. A match two of them played appears once for each.
+  async latestFor(
+    puuids: string[],
+    limit: number,
+  ): Promise<{ puuid: string; game: MatchSummary }[]> {
+    if (puuids.length === 0) return [];
+
+    const rows = await this.prisma.matchParticipant.findMany({
+      where: { puuid: { in: puuids } },
+      select: { ...SUMMARY_SELECT, puuid: true },
+      orderBy: NEWEST_FIRST,
+      take: limit,
+    });
+    return rows.map(({ puuid, ...row }) => ({ puuid, game: toSummary(row) }));
   }
 
   // A stored match with every player, grouped into teams (or Arena groups).

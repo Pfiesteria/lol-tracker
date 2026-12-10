@@ -8,27 +8,19 @@ import {
   SpellsAndRunes,
   useChampionName,
 } from "../game-icons";
-import { formatCompact, formatNumber, kdaRatio, ordinal } from "@/lib/format";
+import { ResultChip } from "../ResultChip";
+import { countOf, formatCompact, formatNumber, kdaRatio } from "@/lib/format";
 import { playerPath, regionOfMatch, type Region } from "@/lib/riot-id";
+import {
+  damageShare,
+  isHighlighted,
+  teamTitle,
+  teamTotals,
+  topDamage,
+  type Highlight,
+} from "@/lib/scoreboard";
 
-// Which player to emphasise: a tracked account, or a Riot ID from the URL.
-export type Highlight = {
-  accountId?: string;
-  riotId?: { gameName: string; tagLine: string };
-};
-
-function isHighlighted(player: MatchPlayer, highlight: Highlight | undefined) {
-  if (!highlight) return false;
-  if (highlight.accountId && player.accountId === highlight.accountId) {
-    return true;
-  }
-  const id = highlight.riotId;
-  return (
-    !!id &&
-    player.riotIdGameName?.toLowerCase() === id.gameName.toLowerCase() &&
-    player.riotIdTagline?.toLowerCase() === id.tagLine.toLowerCase()
-  );
-}
+export type { Highlight } from "@/lib/scoreboard";
 
 // Every player of a match, a table per team (or Arena group).
 export function Scoreboard({
@@ -42,9 +34,10 @@ export function Scoreboard({
   const region = regionOfMatch(match.matchId, match.platformId);
   const minutes =
     match.durationSec && match.durationSec > 0 ? match.durationSec / 60 : null;
+  const top = topDamage(match);
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
       {match.teams.map((team) => (
         <TeamTable
           key={team.id}
@@ -53,20 +46,12 @@ export function Scoreboard({
           region={region}
           patch={match.patch}
           minutes={minutes}
+          top={top}
           highlight={highlight}
         />
       ))}
     </div>
   );
-}
-
-function teamTitle(team: MatchTeam, arena: boolean): string {
-  if (arena) {
-    return team.placement ? `${ordinal(team.placement)} place` : "Unplaced";
-  }
-  if (team.id === 100) return "Blue side";
-  if (team.id === 200) return "Red side";
-  return `Team ${team.id}`;
 }
 
 function TeamTable({
@@ -75,6 +60,7 @@ function TeamTable({
   region,
   patch,
   minutes,
+  top,
   highlight,
 }: {
   team: MatchTeam;
@@ -82,28 +68,54 @@ function TeamTable({
   region: Region | null;
   patch: string | null;
   minutes: number | null;
+  top: number;
   highlight?: Highlight;
 }) {
+  const { kills, gold } = teamTotals(team);
+  const head =
+    "px-2 pb-2.5 text-[11px] font-semibold tracking-wider text-rose uppercase";
+
   return (
-    <div className="overflow-x-auto rounded-lg border border-neutral-300 bg-white/80 text-neutral-900">
-      <div
-        className={`flex items-center justify-between px-3 py-1.5 text-sm font-semibold ${
-          team.win ? "bg-blue-200 text-blue-950" : "bg-red-200 text-red-950"
-        }`}
-      >
-        <span>{team.win ? "Victory" : "Defeat"}</span>
-        <span className="text-xs font-medium">{teamTitle(team, arena)}</span>
+    <section className="overflow-x-auto rounded-2xl border border-line bg-surface px-2 pt-2 pb-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-3 pb-3.5">
+        <div className="flex items-center gap-2.5">
+          <h3 className="font-display text-[17px] font-semibold">
+            {teamTitle(team, arena)}
+          </h3>
+          <ResultChip result={team.win ? "win" : "loss"} />
+        </div>
+        <span className="text-[13px] text-rose">
+          {countOf(kills, "kill")} · {formatCompact(gold)} gold
+        </span>
       </div>
-      <table className="w-full min-w-[640px] text-xs">
-        <thead className="text-left text-neutral-600">
-          <tr className="border-b border-neutral-200">
-            <th className="px-3 py-1.5 font-medium">Player</th>
-            <th className="px-2 py-1.5 font-medium">KDA</th>
-            <th className="px-2 py-1.5 font-medium">Damage</th>
-            <th className="px-2 py-1.5 font-medium">Gold</th>
-            {!arena && <th className="px-2 py-1.5 font-medium">CS</th>}
-            {!arena && <th className="px-2 py-1.5 font-medium">Vision</th>}
-            <th className="px-2 py-1.5 font-medium">Items</th>
+      <table className="w-full min-w-180 border-separate border-spacing-0 text-sm">
+        <thead>
+          <tr className="text-left">
+            <th scope="col" className={`${head} w-[30%] pl-3`}>
+              Player
+            </th>
+            <th scope="col" className={`${head} w-[11%]`}>
+              KDA
+            </th>
+            <th scope="col" className={`${head} w-[17%]`}>
+              Damage
+            </th>
+            <th scope="col" className={`${head} w-[10%] text-right`}>
+              Gold
+            </th>
+            {!arena && (
+              <th scope="col" className={`${head} w-[8%] text-right`}>
+                CS
+              </th>
+            )}
+            {!arena && (
+              <th scope="col" className={`${head} w-[8%] text-right`}>
+                Vision
+              </th>
+            )}
+            <th scope="col" className={`${head} pr-3`}>
+              Items
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -115,12 +127,13 @@ function TeamTable({
               region={region}
               patch={patch}
               minutes={minutes}
+              top={top}
               highlighted={isHighlighted(player, highlight)}
             />
           ))}
         </tbody>
       </table>
-    </div>
+    </section>
   );
 }
 
@@ -130,6 +143,7 @@ function PlayerRow({
   region,
   patch,
   minutes,
+  top,
   highlighted,
 }: {
   player: MatchPlayer;
@@ -137,57 +151,82 @@ function PlayerRow({
   region: Region | null;
   patch: string | null;
   minutes: number | null;
+  top: number;
   highlighted: boolean;
 }) {
+  const championName = useChampionName(player.championId);
   const csPerMin =
     player.cs !== null && minutes ? (player.cs / minutes).toFixed(1) : null;
+  const kda = kdaRatio(player.kills, player.deaths, player.assists);
+  const cell = `border-t border-divider px-2 py-2.5 align-middle ${
+    highlighted ? "bg-highlight" : ""
+  }`;
 
   return (
-    <tr
-      className={`border-b border-neutral-100 last:border-b-0 ${
-        highlighted ? "bg-amber-100/80 font-semibold" : ""
-      }`}
-    >
-      <td className="px-3 py-1.5">
-        <div className="flex items-center gap-2">
-          <div className="relative">
-            <ChampionIcon championId={player.championId} size={32} />
-            {player.champLevel !== null && (
-              <span className="absolute -right-1 -bottom-1 rounded bg-neutral-800 px-0.5 text-[10px] leading-tight text-white">
-                {player.champLevel}
-              </span>
-            )}
-          </div>
+    <tr data-highlighted={highlighted ? "true" : undefined}>
+      <th scope="row" className={`${cell} pl-3 text-left font-normal`}>
+        <div className="flex items-center gap-2.5">
+          <ChampionIcon championId={player.championId} size={32} />
           <SpellsAndRunes
             summonerSpells={player.summonerSpells}
             keystone={player.keystone}
             secondaryStyle={player.secondaryStyle}
             size={15}
           />
-          <PlayerName player={player} region={region} />
+          <span className="flex min-w-0 flex-col gap-px">
+            <PlayerName
+              player={player}
+              region={region}
+              highlighted={highlighted}
+            />
+            <span
+              className={`truncate text-xs ${highlighted ? "text-blush" : "text-rose"}`}
+            >
+              {championName}
+              {player.champLevel !== null && ` · Level ${player.champLevel}`}
+            </span>
+          </span>
         </div>
-      </td>
-      <td className="px-2 py-1.5 whitespace-nowrap">
-        <div>
+      </th>
+      <td className={`${cell} whitespace-nowrap`}>
+        <div className="font-semibold">
           {player.kills} / {player.deaths} / {player.assists}
         </div>
-        <div className="text-neutral-500">
-          {kdaRatio(player.kills, player.deaths, player.assists)}
+        <div
+          className={`text-xs ${
+            Number(kda) >= 4 ? "font-semibold text-blush" : "text-rose"
+          }`}
+        >
+          {kda}
         </div>
       </td>
-      <td className="px-2 py-1.5">{formatNumber(player.damageToChampions)}</td>
-      <td className="px-2 py-1.5">{formatCompact(player.goldEarned)}</td>
+      <td className={cell}>
+        <div className={highlighted ? "font-semibold" : ""}>
+          {formatNumber(player.damageToChampions)}
+        </div>
+        <div className="mt-1.5 h-1 w-24 overflow-hidden rounded-sm bg-line">
+          <div
+            className={`h-full ${highlighted ? "bg-blush" : "bg-plum"}`}
+            style={{ width: `${damageShare(player.damageToChampions, top)}%` }}
+          />
+        </div>
+      </td>
+      <td className={`${cell} text-right`}>{formatNumber(player.goldEarned)}</td>
       {!arena && (
-        <td className="px-2 py-1.5 whitespace-nowrap">
+        <td className={`${cell} text-right whitespace-nowrap`}>
           {formatNumber(player.cs)}
-          {csPerMin && <div className="text-neutral-500">{csPerMin}/m</div>}
+          {csPerMin && (
+            <div className="text-xs text-rose">{csPerMin}/m</div>
+          )}
         </td>
       )}
       {!arena && (
-        <td className="px-2 py-1.5">{formatNumber(player.visionScore)}</td>
+        <td className={`${cell} text-right`}>
+          {formatNumber(player.visionScore)}
+        </td>
       )}
-      <td className="px-2 py-1.5">
-        <ItemRow items={player.items} patch={patch} size={22} />
+      <td className={`${cell} pr-3`}>
+        <ItemRow items={player.items} patch={patch} size={20} />
       </td>
     </tr>
   );
@@ -198,18 +237,21 @@ function PlayerRow({
 function PlayerName({
   player,
   region,
+  highlighted,
 }: {
   player: MatchPlayer;
   region: Region | null;
+  highlighted: boolean;
 }) {
   const championName = useChampionName(player.championId);
   const { riotIdGameName: gameName, riotIdTagline: tagLine } = player;
+  const weight = highlighted ? "font-bold" : "font-semibold";
 
   if (player.puuid === "BOT") {
     return (
-      <span className="truncate">
+      <span className={`truncate ${weight}`}>
         {gameName ?? championName}{" "}
-        <span className="rounded bg-neutral-200 px-1 text-[10px] font-normal text-neutral-700">
+        <span className="rounded bg-raised px-1 text-[10px] font-normal text-rose">
           Bot
         </span>
       </span>
@@ -217,25 +259,29 @@ function PlayerName({
   }
 
   if (!gameName) {
-    return <span className="text-neutral-500">Unknown player</span>;
+    return <span className="text-rose">Unknown player</span>;
   }
 
+  // One line, cut short as a whole, so the name reads "Name#TAG".
   const label = (
     <>
-      <span className="truncate">{gameName}</span>
+      {gameName}
       {tagLine && (
-        <span className="font-normal text-neutral-500">#{tagLine}</span>
+        <span className={`font-normal ${highlighted ? "text-blush" : "text-rose"}`}>
+          #{tagLine}
+        </span>
       )}
     </>
   );
 
-  if (!region || !tagLine)
-    return <span className="max-w-40 truncate">{label}</span>;
+  if (!region || !tagLine) {
+    return <span className={`block max-w-44 truncate ${weight}`}>{label}</span>;
+  }
 
   return (
     <Link
       href={playerPath(region, { gameName, tagLine })}
-      className="max-w-40 truncate hover:underline"
+      className={`block max-w-44 truncate text-ink hover:underline ${weight}`}
       title={`${gameName}#${tagLine}`}
     >
       {label}

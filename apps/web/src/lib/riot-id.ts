@@ -7,6 +7,18 @@ export function isRegion(value: string): value is Region {
   return (REGIONS as readonly string[]).includes(value);
 }
 
+export const REGION_LABELS: Record<Region, string> = {
+  americas: "Americas",
+  europe: "Europe",
+  asia: "Asia",
+  sea: "SEA",
+};
+
+// "Americas" for "americas"; an unknown value as it is.
+export function regionLabel(region: string): string {
+  return isRegion(region) ? REGION_LABELS[region] : region;
+}
+
 export type RiotId = { gameName: string; tagLine: string };
 
 // Game names are 3-16 characters and may contain spaces, dashes and
@@ -42,6 +54,30 @@ export function parseRiotIdSlug(segment: string): RiotId | null {
   if (!TAG_LINE.test(tagLine)) return null;
 
   return { gameName, tagLine };
+}
+
+// What someone typed in a search box, like "Some Name#NA1". The last '#'
+// separates the tag, as game names can't contain one. The rules match the
+// API's, so a bad Riot ID is explained here rather than by a 400.
+export function parseRiotIdInput(
+  input: string,
+): { riotId: RiotId } | { error: string } {
+  const text = input.trim();
+  if (!text) return { error: "Enter a Riot ID, like Name#NA1." };
+
+  const hash = text.lastIndexOf("#");
+  const gameName = hash < 0 ? text : text.slice(0, hash).trim();
+  const tagLine = hash < 0 ? "" : text.slice(hash + 1).trim();
+  if (!tagLine) return { error: "Add the tag, like Name#NA1." };
+
+  const nameLength = [...gameName].length;
+  if (nameLength < 3 || nameLength > 16) {
+    return { error: "Game names are 3 to 16 characters." };
+  }
+  if (!TAG_LINE.test(tagLine)) {
+    return { error: "Tags are 2 to 5 letters or digits." };
+  }
+  return { riotId: { gameName, tagLine } };
 }
 
 export function formatRiotId({ gameName, tagLine }: RiotId): string {

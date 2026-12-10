@@ -70,6 +70,14 @@ export type AccountStats = {
   };
 };
 
+// A player's wins and losses over every stored game.
+export type PlayerRecord = {
+  totalGames: number;
+  wins: number;
+  losses: number;
+  winRatePercent: number;
+};
+
 export type ChampionStats = {
   championId: number;
   games: number;
@@ -122,6 +130,8 @@ export type MatchSummary = PlayerGameStats & {
   gameStartAt: string;
   durationSec: number | null;
   patch: string | null;
+  // Arena only: the player's group's final placement.
+  placement: number | null;
 };
 
 // GET /accounts/:id/matches
@@ -170,4 +180,24 @@ export type MatchDetail = {
   patch: string | null;
   // Teams in id order; Arena groups by placement.
   teams: MatchTeam[];
+};
+
+// ---------------------------------------------------------------- overview
+
+// One of the players on the home page.
+export type PlayerOverview = PlayerRecord & {
+  account: Account;
+  // Their newest stored game; null until their first sync stores one.
+  lastGame: MatchSummary | null;
+};
+
+// A game in the home page's latest games, with whose game it was.
+export type LatestGame = MatchSummary & { accountId: string };
+
+// GET /accounts/overview?ids=: the players a browser remembers.
+export type PlayersOverview = {
+  // In the order asked. IDs of accounts that don't exist are left out.
+  players: PlayerOverview[];
+  // Newest first, across all the players.
+  latestGames: LatestGame[];
 };

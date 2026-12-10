@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   isRegion,
+  parseRiotIdInput,
   parseRiotIdSlug,
   playerPath,
+  regionLabel,
   regionOfMatch,
   toRiotIdSlug,
 } from "./riot-id";
@@ -66,5 +68,32 @@ describe("regions", () => {
     expect(regionOfMatch("EUW1_1", null)).toBe("europe");
     expect(regionOfMatch("kr_1", null)).toBe("asia");
     expect(regionOfMatch("XX9_1", null)).toBeNull();
+  });
+});
+
+describe("Riot IDs typed in a search box", () => {
+  it.each([
+    ["Pfiesteria#NA1", { gameName: "Pfiesteria", tagLine: "NA1" }],
+    ["  Some Name # euw ", { gameName: "Some Name", tagLine: "euw" }],
+    ["Odd#Name#KR1", { gameName: "Odd#Name", tagLine: "KR1" }],
+  ])("reads %j", (input, riotId) => {
+    expect(parseRiotIdInput(input)).toEqual({ riotId });
+  });
+
+  it.each([
+    ["", "Enter a Riot ID, like Name#NA1."],
+    ["Pfiesteria", "Add the tag, like Name#NA1."],
+    ["Pfiesteria#", "Add the tag, like Name#NA1."],
+    ["ab#NA1", "Game names are 3 to 16 characters."],
+    ["Pfiesteria#TOOLONG", "Tags are 2 to 5 letters or digits."],
+    ["Pfiesteria#N_1", "Tags are 2 to 5 letters or digits."],
+  ])("explains what is wrong with %j", (input, error) => {
+    expect(parseRiotIdInput(input)).toEqual({ error });
+  });
+
+  it("names regions for display", () => {
+    expect(regionLabel("americas")).toBe("Americas");
+    expect(regionLabel("sea")).toBe("SEA");
+    expect(regionLabel("mars")).toBe("mars");
   });
 });

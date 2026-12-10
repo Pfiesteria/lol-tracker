@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-// A DataDragon image. Shows a grey square instead when there is no URL or
+// A DataDragon image. Shows a plain square instead when there is no URL or
 // the image fails to load (e.g. an item DataDragon doesn't have).
 export function GameIcon({
   src,
@@ -17,6 +17,8 @@ export function GameIcon({
 }) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const style = { width: size, height: size };
+  // Rounded squares, unless the caller shapes it (runes are round).
+  const shape = className.includes("rounded-") ? "" : "rounded-md";
 
   if (!src || failedSrc === src) {
     return (
@@ -25,7 +27,7 @@ export function GameIcon({
         aria-label={alt}
         title={alt}
         style={style}
-        className={`inline-block shrink-0 rounded bg-neutral-300/60 ${className}`}
+        className={`inline-block shrink-0 bg-raised ${shape} ${className}`}
       />
     );
   }
@@ -43,7 +45,7 @@ export function GameIcon({
       loading="lazy"
       onError={() => setFailedSrc(src)}
       style={style}
-      className={`inline-block shrink-0 rounded ${className}`}
+      className={`inline-block shrink-0 ${shape} ${className}`}
     />
   );
 }

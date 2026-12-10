@@ -14,10 +14,10 @@ export function MatchScoreboard({
   const match = useMatch(matchId);
 
   if (match.isPending) {
-    return <div className="text-sm">Loading scoreboard…</div>;
+    return <p className="text-sm text-rose">Loading scoreboard…</p>;
   }
   if (match.isError) {
-    return <div className="text-sm">{match.error.message}</div>;
+    return <p className="text-sm text-blush">{match.error.message}</p>;
   }
   return <Scoreboard match={match.data} highlight={highlight} />;
 }

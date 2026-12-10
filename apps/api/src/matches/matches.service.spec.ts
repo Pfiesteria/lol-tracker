@@ -50,7 +50,11 @@ const player = (
 describe('MatchesService', () => {
   let service: MatchesService;
   let prisma: {
-    matchParticipant: { count: jest.Mock; findMany: jest.Mock };
+    matchParticipant: {
+      count: jest.Mock;
+      findMany: jest.Mock;
+      findFirst: jest.Mock;
+    };
     match: { findUnique: jest.Mock };
     riotAccount: { findMany: jest.Mock };
   };
@@ -62,6 +66,7 @@ describe('MatchesService', () => {
       matchParticipant: {
         count: jest.fn().mockResolvedValue(0),
         findMany: jest.fn().mockResolvedValue([]),
+        findFirst: jest.fn().mockResolvedValue(null),
       },
       match: { findUnique: jest.fn() },
       riotAccount: { findMany: jest.fn().mockResolvedValue([]) },
@@ -141,6 +146,86 @@ describe('MatchesService', () => {
           },
         ],
       });
+    });
+  });
+
+  // A stored game as the summary query returns it.
+  const summaryRow = (
+    matchId: string,
+    overrides: Record<string, unknown> = {},
+  ) => ({
+    ...gameStats(),
+    matchId,
+    queueId: 1700,
+    gameStartAt: new Date('2026-12-01T20:00:00Z'),
+    placement: 2,
+    match: { durationSec: 1100, patch: '16.12', gameMode: 'CHERRY' },
+    ...overrides,
+  });
+
+  const summary = (matchId: string) => ({
+    ...gameStats(),
+    matchId,
+    queueId: 1700,
+    gameStartAt: '2026-12-01T20:00:00.000Z',
+    placement: 2,
+    durationSec: 1100,
+    patch: '16.12',
+    gameMode: 'CHERRY',
+  });
+
+  describe('lastGames', () => {
+    it("reads each player's newest game, newest first", async () => {
+      prisma.matchParticipant.findFirst.mockImplementation(
+        ({ where }: { where: { puuid: string } }) =>
+          Promise.resolve(where.puuid === 'p1' ? summaryRow('NA1_1') : null),
+      );
+
+      const games = await service.lastGames(['p1', 'p2']);
+
+      expect(prisma.matchParticipant.findFirst).toHaveBeenCalledTimes(2);
+      const args = firstArg(prisma.matchParticipant.findFirst) as {
+        where: unknown;
+        orderBy: unknown;
+      };
+      expect(args.where).toEqual({ puuid: 'p1' });
+      expect(args.orderBy).toEqual([
+        { gameStartAt: 'desc' },
+        { matchId: 'desc' },
+      ]);
+      // p2 has no games, so it has no entry.
+      expect([...games]).toEqual([['p1', summary('NA1_1')]]);
+    });
+  });
+
+  describe('latestFor', () => {
+    it("reads the players' newest games in one query", async () => {
+      prisma.matchParticipant.findMany.mockResolvedValue([
+        { ...summaryRow('NA1_2'), puuid: 'p2' },
+        { ...summaryRow('NA1_1'), puuid: 'p1' },
+      ]);
+
+      await expect(service.latestFor(['p1', 'p2'], 6)).resolves.toEqual([
+        { puuid: 'p2', game: summary('NA1_2') },
+        { puuid: 'p1', game: summary('NA1_1') },
+      ]);
+
+      const args = firstArg(prisma.matchParticipant.findMany) as {
+        where: unknown;
+        orderBy: unknown;
+        take: number;
+      };
+      expect(args.where).toEqual({ puuid: { in: ['p1', 'p2'] } });
+      expect(args.orderBy).toEqual([
+        { gameStartAt: 'desc' },
+        { matchId: 'desc' },
+      ]);
+      expect(args.take).toBe(6);
+    });
+
+    it('makes no query for no players', async () => {
+      await expect(service.latestFor([], 6)).resolves.toEqual([]);
+      expect(prisma.matchParticipant.findMany).not.toHaveBeenCalled();
     });
   });
 

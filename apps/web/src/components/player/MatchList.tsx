@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { AccountDetails, AccountStats } from "@repo/contracts";
+import type { AccountDetails } from "@repo/contracts";
 import {
   flattenPages,
   mayHaveOlderGames,
@@ -9,17 +9,14 @@ import {
 } from "@/lib/match-history";
 import { useLoadOlderMatches, useMatchHistory } from "@/lib/queries";
 import { ErrorBanner } from "../ErrorBanner";
-import { Stat } from "../Stat";
 import { MatchCard } from "./MatchCard";
 
-// The account's overall figures and its games, newest first, with Load more.
+// The account's games, newest first, with Load more.
 export function MatchList({
   account,
-  stats,
   now,
 }: {
   account: AccountDetails;
-  stats: AccountStats;
   now: number;
 }) {
   const history = useMatchHistory(account.id);
@@ -31,65 +28,53 @@ export function MatchList({
   // The latest page read knows the current total.
   const total = pages.at(-1)?.total ?? games.length;
   const canLoadMore = mayHaveOlderGames(pages[0], loadOlder.data);
+  const loading = loadOlder.isPending || history.isFetchingNextPage;
 
   return (
     <>
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="text-lg font-medium">Recent Matches</h2>
-        <div className="text-xs text-neutral-600">
-          Showing {games.length} of {total} {total === 1 ? "match" : "matches"}
-        </div>
+      <div className="mb-0.5 flex items-baseline justify-between gap-2">
+        <h2 id="match-history" className="font-display text-[17px] font-semibold">
+          Match history
+        </h2>
+        <span className="text-xs text-rose">
+          Showing {games.length} of {total}
+        </span>
       </div>
 
-      <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Stat label="Win Rate" value={`${stats.winRatePercent}%`} />
-        <Stat
-          label="K / D / A"
-          value={`${stats.averages.kills} / ${stats.averages.deaths} / ${stats.averages.assists}`}
+      <ErrorBanner
+        message={history.error?.message ?? loadOlder.error?.message ?? null}
+      />
+
+      {games.map((match) => (
+        <MatchCard
+          key={match.matchId}
+          match={match}
+          account={account}
+          now={now}
+          expanded={expandedMatchId === match.matchId}
+          onToggle={() =>
+            setExpandedMatchId((current) =>
+              current === match.matchId ? null : match.matchId,
+            )
+          }
         />
-        <Stat label="KDA" value={`${stats.averages.kda}`} />
-        <Stat label="Record" value={`${stats.wins}-${stats.losses}`} />
-      </div>
+      ))}
 
-      <div className="mt-4 space-y-3">
-        <ErrorBanner
-          message={history.error?.message ?? loadOlder.error?.message ?? null}
-        />
-
-        {games.map((match) => (
-          <MatchCard
-            key={match.matchId}
-            match={match}
-            account={account}
-            now={now}
-            expanded={expandedMatchId === match.matchId}
-            onToggle={() =>
-              setExpandedMatchId((current) =>
-                current === match.matchId ? null : match.matchId,
-              )
-            }
-          />
-        ))}
-
-        {games.length === 0 && (
-          <div className="text-sm text-neutral-600">
-            {history.isPending ? "Loading…" : "No recent matches available."}
-          </div>
-        )}
-      </div>
+      {games.length === 0 && (
+        <p className="rounded-2xl border border-line bg-surface px-5 py-6 text-center text-rose">
+          {history.isPending ? "Loading…" : "No games stored yet."}
+        </p>
+      )}
 
       {canLoadMore && (
-        <div className="mt-4 flex justify-center">
-          <button
-            onClick={() => loadOlder.mutate(nextCursor(pages))}
-            disabled={loadOlder.isPending || history.isFetchingNextPage}
-            className="cursor-pointer rounded-md border bg-blue-500 px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {loadOlder.isPending || history.isFetchingNextPage
-              ? "Loading..."
-              : "Load more"}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => loadOlder.mutate(nextCursor(pages))}
+          disabled={loading}
+          className="mt-1.5 h-12 cursor-pointer rounded-xl border border-deep bg-surface font-semibold text-blush hover:border-plum hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {loading ? "Loading…" : "Load more matches"}
+        </button>
       )}
     </>
   );

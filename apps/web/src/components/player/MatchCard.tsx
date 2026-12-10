@@ -7,8 +7,10 @@ import {
   formatNumber,
   formatRelativeTime,
   kdaRatio,
+  ordinal,
 } from "@/lib/format";
 import { queueName } from "@/lib/queues";
+import { RESULT_LABEL, resultOf } from "@/lib/results";
 import { matchPath, toRiotIdSlug } from "@/lib/riot-id";
 import {
   ChampionIcon,
@@ -16,8 +18,28 @@ import {
   SpellsAndRunes,
   useChampionName,
 } from "../game-icons";
+import { ChevronDownIcon } from "../icons";
+import { GameDetails } from "../match/GameDetails";
 import { MatchScoreboard } from "../match/MatchScoreboard";
-import { Stat } from "../Stat";
+
+// A win is lighter than a loss; a remake is dashed.
+const TONES = {
+  win: {
+    card: "border-win-line bg-win",
+    result: "text-blush",
+    chevron: "border-win-line text-blush",
+  },
+  loss: {
+    card: "border-loss-line bg-loss",
+    result: "text-rose",
+    chevron: "border-loss-line text-rose",
+  },
+  remake: {
+    card: "border-dashed border-line bg-remake",
+    result: "text-remake-ink",
+    chevron: "border-line text-rose",
+  },
+};
 
 // One game in the match list. Expanding it shows the player's figures and
 // the full scoreboard.
@@ -35,137 +57,107 @@ export function MatchCard({
   onToggle: () => void;
 }) {
   const championName = useChampionName(m.championId);
-  const tone = m.remake ? "neutral" : m.win ? "blue" : "red";
-  const card = {
-    blue: "border-blue-300 bg-blue-100 text-blue-950",
-    red: "border-red-300 bg-red-100 text-red-950",
-    neutral: "border-neutral-300 bg-neutral-100 text-neutral-900",
-  }[tone];
-  const muted = {
-    blue: "text-blue-700",
-    red: "text-red-700",
-    neutral: "text-neutral-600",
-  }[tone];
-  const badge = {
-    blue: "bg-blue-600 text-white",
-    red: "bg-red-600 text-white",
-    neutral: "bg-neutral-500 text-white",
-  }[tone];
+  const result = resultOf(m);
+  const tone = TONES[result];
+  const kda = kdaRatio(m.kills, m.deaths, m.assists);
+  const csPerMin =
+    m.cs !== null && m.durationSec ? (m.cs / (m.durationSec / 60)).toFixed(1) : null;
 
   return (
-    <div className={`rounded-xl border p-4 ${card}`}>
+    <article className={`rounded-xl border ${tone.card}`}>
       <button
         type="button"
         aria-expanded={expanded}
         onClick={onToggle}
-        className="grid w-full cursor-pointer grid-cols-1 gap-3 text-left md:grid-cols-12 md:items-center"
+        className="flex w-full cursor-pointer flex-wrap items-center gap-x-3.5 gap-y-3 px-4 py-3 text-left"
       >
-        <div className="md:col-span-3">
-          <div className={`text-xs ${muted}`}>
-            {queueName(m.queueId, m.gameMode)}
-          </div>
-          <div className="text-sm font-medium">
-            {formatDuration(m.durationSec)}
-          </div>
-          <div className={`mt-1 text-xs ${muted}`}>
-            {formatRelativeTime(m.gameStartAt, now)}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3 md:col-span-5">
-          <div className="flex items-center gap-2">
-            <ChampionIcon championId={m.championId} size={40} />
-            <SpellsAndRunes
-              summonerSpells={m.summonerSpells}
-              keystone={m.keystone}
-              secondaryStyle={m.secondaryStyle}
-              size={19}
-            />
-            <span className="text-lg font-semibold">{championName}</span>
-          </div>
-          <div className="ml-4">
-            <div className="text-xl font-bold tracking-tight">
-              {m.kills} / {m.deaths} / {m.assists}
-            </div>
-            <div className={`text-sm ${muted}`}>
-              {kdaRatio(m.kills, m.deaths, m.assists)} KDA
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between gap-2 md:col-span-4 md:flex-col md:items-end md:justify-center">
-          <div className="md:text-right">
-            <span
-              className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${badge}`}
-            >
-              {m.remake ? "Remake" : m.win ? "Victory" : "Defeat"}
-            </span>
-            <div className={`mt-2 text-xs ${muted}`}>
-              {m.patch ? `Patch ${m.patch}` : "Patch Unknown"}
-            </div>
-          </div>
-          <span
-            aria-hidden
-            className={`select-none text-lg leading-none transition-transform ${
-              expanded ? "rotate-180" : ""
-            } ${muted}`}
-          >
-            ▾
+        <span className="flex w-31 flex-col gap-0.5">
+          <span className={`text-[13px] font-bold ${tone.result}`}>
+            {RESULT_LABEL[result]}
           </span>
-        </div>
+          <span className="text-xs text-blush">
+            {queueName(m.queueId, m.gameMode)}
+          </span>
+          <span className="text-xs text-rose">
+            {formatDuration(m.durationSec)} ·{" "}
+            {formatRelativeTime(m.gameStartAt, now)}
+          </span>
+        </span>
+
+        <span className="flex w-44 items-center gap-2">
+          <ChampionIcon championId={m.championId} size={48} />
+          <SpellsAndRunes
+            summonerSpells={m.summonerSpells}
+            keystone={m.keystone}
+            secondaryStyle={m.secondaryStyle}
+            size={22}
+          />
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <span className="truncate text-[15px] font-semibold">
+              {championName}
+            </span>
+            {m.champLevel !== null && (
+              <span className="text-xs text-rose">Level {m.champLevel}</span>
+            )}
+          </span>
+        </span>
+
+        <span className="flex w-25 flex-col gap-0.5">
+          <span className="font-display text-lg font-semibold whitespace-nowrap">
+            {m.kills} / {m.deaths} / {m.assists}
+          </span>
+          <span
+            className={`text-xs ${
+              Number(kda) >= 4 ? "font-semibold text-blush" : "text-rose"
+            }`}
+          >
+            {kda} KDA
+          </span>
+        </span>
+
+        <span className="flex w-18 flex-col gap-0.5">
+          {m.placement !== null ? (
+            <>
+              <span className="text-sm">{ordinal(m.placement)} place</span>
+              <span className="text-xs text-rose">Arena</span>
+            </>
+          ) : (
+            <>
+              <span className="text-sm">{formatNumber(m.cs)} CS</span>
+              {csPerMin && (
+                <span className="text-xs text-rose">{csPerMin} / min</span>
+              )}
+            </>
+          )}
+        </span>
+
+        <ItemRow items={m.items} patch={m.patch} size={22} />
+
+        <span
+          aria-hidden="true"
+          className={`ml-auto flex size-11 flex-none items-center justify-center rounded-xl border ${tone.chevron}`}
+        >
+          <ChevronDownIcon
+            className={`transition-transform ${expanded ? "rotate-180" : ""}`}
+          />
+        </span>
       </button>
 
       {expanded && (
-        <div className="mt-3 space-y-3 border-t border-current/20 pt-3">
-          <PlayerGameDetails match={m} />
+        <div className="flex flex-col gap-4 border-t border-white/10 px-4 pt-4 pb-4">
+          <GameDetails stats={m} durationSec={m.durationSec} patch={m.patch} />
           <MatchScoreboard
             matchId={m.matchId}
             highlight={{ accountId: account.id }}
           />
           <Link
             href={`${matchPath(m.matchId)}?player=${toRiotIdSlug(account)}`}
-            className="inline-block text-sm font-medium underline-offset-2 hover:underline"
+            className="self-start text-sm font-semibold underline-offset-2 hover:underline"
           >
             Open match page →
           </Link>
         </div>
       )}
-    </div>
-  );
-}
-
-// The player's own figures in a game: level, CS, gold, damage and items.
-function PlayerGameDetails({ match }: { match: MatchSummary }) {
-  const { cs, durationSec } = match;
-  const csPerMin =
-    cs !== null && typeof durationSec === "number" && durationSec > 0
-      ? (cs / (durationSec / 60)).toFixed(1)
-      : null;
-
-  return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-        <Stat label="Level" value={formatNumber(match.champLevel)} />
-        <Stat
-          label="CS"
-          value={
-            csPerMin
-              ? `${formatNumber(cs)} (${csPerMin}/min)`
-              : formatNumber(cs)
-          }
-        />
-        <Stat label="Gold" value={formatNumber(match.goldEarned)} />
-        <Stat
-          label="Damage to Champs"
-          value={formatNumber(match.damageToChampions)}
-        />
-        <Stat label="Damage Taken" value={formatNumber(match.damageTaken)} />
-      </div>
-
-      <div>
-        <div className="mb-1 text-xs text-neutral-600">Items</div>
-        <ItemRow items={match.items} patch={match.patch} />
-      </div>
-    </div>
+    </article>
   );
 }

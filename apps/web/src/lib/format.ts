@@ -47,6 +47,16 @@ export function kdaRatio(
   return ratio.toFixed(2);
 }
 
+// 54.81 -> "54.8%", 75 -> "75%"
+export function formatPercent(percent: number): string {
+  return `${Number(percent.toFixed(1))}%`;
+}
+
+// An average per game, to one decimal: 7.43 -> "7.4".
+export function formatAverage(n: number): string {
+  return n.toFixed(1);
+}
+
 // A figure Riot may not have reported; a dash when it didn't.
 export function formatNumber(n: number | null): string {
   return n === null ? "–" : n.toLocaleString("en-US");
@@ -58,9 +68,13 @@ export function formatCompact(n: number | null): string {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 }
 
-export function toPossessive(name: string): string {
-  if (!name) return "User's";
-  return /s$/i.test(name) ? `${name}'` : `${name}'s`;
+// 1 -> "1 game", 4 -> "4 games"; irregular plurals are given.
+export function countOf(
+  n: number,
+  singular: string,
+  plural = `${singular}s`,
+): string {
+  return `${n} ${n === 1 ? singular : plural}`;
 }
 
 // 1 -> "1st", 2 -> "2nd", 11 -> "11th", 23 -> "23rd"

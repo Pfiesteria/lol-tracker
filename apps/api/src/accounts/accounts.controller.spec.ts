@@ -23,10 +23,12 @@ describe('AccountsController', () => {
     riotAccount: {
       findUnique: jest.Mock;
       findFirst: jest.Mock;
+      findMany: jest.Mock;
       upsert: jest.Mock;
     };
     matchParticipant: {
       findMany: jest.Mock;
+      findFirst: jest.Mock;
       count: jest.Mock;
       groupBy: jest.Mock;
     };
@@ -62,10 +64,12 @@ describe('AccountsController', () => {
           .fn()
           .mockResolvedValue({ id: 'acc1', puuid: 'p', lastSyncedAt: null }),
         findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
         upsert: jest.fn(),
       },
       matchParticipant: {
         findMany: jest.fn().mockResolvedValue([]),
+        findFirst: jest.fn().mockResolvedValue(null),
         count: jest.fn().mockResolvedValue(0),
         groupBy: jest.fn().mockResolvedValue([]),
       },
@@ -231,6 +235,76 @@ describe('AccountsController', () => {
 
       expect((res.body as { id: string }).id).toBe('acc1');
       expect(prisma.riotAccount.findUnique).not.toHaveBeenCalled();
+    });
+
+    describe('overview', () => {
+      const accountRow = (id: string) => ({
+        id,
+        puuid: `puuid-${id}`,
+        gameName: `Name ${id}`,
+        tagLine: 'NA1',
+        region: 'americas',
+        platform: 'NA1',
+        lastSyncedAt: null,
+        createdAt: new Date('2026-12-01T00:00:00Z'),
+        updatedAt: new Date('2026-12-01T00:00:00Z'),
+      });
+
+      it('returns the players in the order asked, leaving out unknown IDs', async () => {
+        prisma.riotAccount.findMany.mockResolvedValue([
+          accountRow('a1'),
+          accountRow('a2'),
+        ]);
+        prisma.matchParticipant.groupBy.mockResolvedValue([
+          { puuid: 'puuid-a2', win: true, _count: { _all: 3 } },
+          { puuid: 'puuid-a2', win: false, _count: { _all: 1 } },
+        ]);
+
+        const res = await request(app.getHttpServer())
+          .get('/accounts/overview?ids=a2,missing,a1,a2')
+          .expect(200);
+
+        const body = res.body as {
+          players: {
+            account: { id: string };
+            totalGames: number;
+            winRatePercent: number;
+            lastGame: unknown;
+          }[];
+          latestGames: unknown[];
+        };
+        expect(body.players.map((p) => p.account.id)).toEqual(['a2', 'a1']);
+        expect(body.players[0]).toMatchObject({
+          totalGames: 4,
+          winRatePercent: 75,
+          lastGame: null,
+        });
+        expect(body.players[1]).toMatchObject({
+          totalGames: 0,
+          lastGame: null,
+        });
+        expect(body.latestGames).toEqual([]);
+        // Repeated IDs are asked for once, and no account is read by ID.
+        expect(prisma.riotAccount.findMany).toHaveBeenCalledWith({
+          where: { id: { in: ['a2', 'missing', 'a1'] } },
+        });
+        expect(prisma.riotAccount.findUnique).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['no IDs', ''],
+        ['an empty list', 'ids='],
+        [
+          'more than 20 IDs',
+          `ids=${Array.from({ length: 21 }, (_, i) => `a${i}`).join(',')}`,
+        ],
+        ['a malformed ID', 'ids=a1,bad%20id'],
+      ])('rejects %s with 400', async (_label, query) => {
+        await request(app.getHttpServer())
+          .get(`/accounts/overview?${query}`)
+          .expect(400);
+        expect(prisma.riotAccount.findMany).not.toHaveBeenCalled();
+      });
     });
 
     it('answers 404 for a Riot ID nobody has tracked', async () => {

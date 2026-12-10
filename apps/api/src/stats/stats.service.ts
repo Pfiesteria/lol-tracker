@@ -3,6 +3,7 @@ import type {
   AccountStats,
   ChampionStats,
   ChampionsResponse,
+  PlayerRecord,
 } from '@repo/contracts';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -62,6 +63,39 @@ export class StatsService {
         ),
       },
     };
+  }
+
+  // Several players' records, keyed by puuid, in one grouped query. Players
+  // without games get a record of zeros.
+  async records(puuids: string[]): Promise<Map<string, PlayerRecord>> {
+    const counts = new Map(puuids.map((p) => [p, { games: 0, wins: 0 }]));
+
+    if (puuids.length > 0) {
+      // At most two rows per player: wins and losses.
+      const groups = await this.prisma.matchParticipant.groupBy({
+        by: ['puuid', 'win'],
+        where: { puuid: { in: puuids } },
+        _count: { _all: true },
+      });
+      for (const g of groups) {
+        const c = counts.get(g.puuid);
+        if (!c) continue;
+        c.games += g._count._all;
+        if (g.win) c.wins += g._count._all;
+      }
+    }
+
+    return new Map(
+      [...counts].map(([puuid, { games, wins }]) => [
+        puuid,
+        {
+          totalGames: games,
+          wins,
+          losses: games - wins,
+          winRatePercent: games ? round((wins / games) * 100) : 0,
+        },
+      ]),
+    );
   }
 
   // Games and wins per champion, most played first.

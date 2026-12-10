@@ -3,6 +3,7 @@
 // Data hooks over the API, built on TanStack Query.
 import { useEffect, useRef, useState } from "react";
 import {
+  keepPreviousData,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -28,6 +29,8 @@ export const queryKeys = {
   champions: (accountId: string) => ["champions", accountId] as const,
   matches: (accountId: string) => ["matches", accountId] as const,
   match: (matchId: string) => ["match", matchId] as const,
+  overviews: () => ["overview"] as const,
+  overview: (accountIds: string[]) => ["overview", ...accountIds] as const,
   job: (accountId: string, jobId: string | null) =>
     ["job", accountId, jobId] as const,
 };
@@ -121,8 +124,21 @@ export function useLoadOlderMatches(
         queryClient.invalidateQueries({
           queryKey: queryKeys.champions(accountId),
         }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.overviews() }),
       ]);
     },
+  });
+}
+
+// The home page's players: each one's record and newest game, and their
+// latest games together. Removing a player keeps the old answer in view
+// until the new one arrives.
+export function usePlayersOverview(accountIds: string[]) {
+  return useQuery({
+    queryKey: queryKeys.overview(accountIds),
+    queryFn: ({ signal }) => api.getOverview(accountIds, signal),
+    enabled: accountIds.length > 0,
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -209,6 +225,7 @@ function refreshAccount(queryClient: QueryClient, accountId: string) {
       queryKeys.stats(accountId),
       queryKeys.champions(accountId),
       queryKeys.matches(accountId),
+      queryKeys.overviews(),
     ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
   );
 }

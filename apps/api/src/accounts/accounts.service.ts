@@ -111,6 +111,20 @@ export class AccountsService {
     return { ...toAccount(row), activeSyncJobId };
   }
 
+  // The accounts with these IDs, in the order given. Unknown IDs are left
+  // out rather than failing the request: a browser may remember accounts
+  // that no longer exist.
+  async findMany(ids: string[]): Promise<Account[]> {
+    const rows = await this.prisma.riotAccount.findMany({
+      where: { id: { in: ids } },
+    });
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    return ids.flatMap((id) => {
+      const row = byId.get(id);
+      return row ? [toAccount(row)] : [];
+    });
+  }
+
   async findOrThrow(id: string): Promise<AccountRef> {
     const account = await this.prisma.riotAccount.findUnique({
       where: { id },

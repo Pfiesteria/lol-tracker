@@ -3,7 +3,7 @@ export function ErrorBanner({ message }: { message: string | null }) {
   return (
     <div
       role="alert"
-      className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800"
+      className="rounded-xl border border-rose/60 bg-loss px-4 py-2.5 text-sm text-blush"
     >
       {message}
     </div>

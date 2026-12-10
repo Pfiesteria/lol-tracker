@@ -63,12 +63,12 @@ export function PlayerView({
   }
 
   return (
-    <main className="mx-auto max-w-6xl space-y-6 p-6">
-      <h1 className="text-2xl font-semibold">{name}</h1>
+    <main className="mx-auto flex max-w-300 flex-col gap-5 px-6 pt-6 pb-10">
+      <h1 className="font-display text-[30px] font-bold">{name}</h1>
       {message ? (
         <ErrorBanner message={message} />
       ) : (
-        <div className="text-sm text-neutral-600">
+        <div className="text-rose">
           {notTracked ? `Looking up ${name}…` : "Loading…"}
         </div>
       )}

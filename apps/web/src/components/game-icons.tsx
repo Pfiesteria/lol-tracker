@@ -53,7 +53,7 @@ export function ItemRow({
   const version = versionForPatch(versions, patch);
 
   return (
-    <div className="flex flex-wrap gap-1">
+    <div className="flex gap-0.75">
       {items.map((itemId, slot) =>
         itemId > 0 ? (
           <GameIcon
@@ -66,7 +66,7 @@ export function ItemRow({
           <span
             key={`${slot}-empty`}
             style={{ width: size, height: size }}
-            className="inline-block shrink-0 rounded border border-neutral-300 bg-neutral-200/40"
+            className="inline-block shrink-0 rounded-md border border-dashed border-rose/30"
           />
         ),
       )}
@@ -111,7 +111,7 @@ export function SpellsAndRunes({
         src={rune ? runeIconUrl(rune.image) : null}
         alt={rune?.name ?? label}
         size={size}
-        className="rounded-full bg-neutral-900/80"
+        className="rounded-full bg-page"
       />
     );
   };

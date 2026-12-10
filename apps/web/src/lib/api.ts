@@ -9,6 +9,7 @@ import type {
   JobStatus,
   MatchDetail,
   MatchesPage,
+  PlayersOverview,
 } from "@repo/contracts";
 
 // Response types are shared with the API (packages/contracts).
@@ -200,6 +201,14 @@ export const api = {
     );
   },
 
+  // The home page's figures for the players this browser remembers. IDs of
+  // accounts that no longer exist are left out of the answer.
+  getOverview(accountIds: string[], signal?: AbortSignal) {
+    const ids = accountIds.map(encodeURIComponent).join(",");
+    return apiFetch<PlayersOverview>(`/accounts/overview?ids=${ids}`, {
+      signal,
+    });
+  },
   // A stored match with every player.
   getMatch(matchId: string, signal?: AbortSignal) {
     return apiFetch<MatchDetail>(`/matches/${encodeURIComponent(matchId)}`, {

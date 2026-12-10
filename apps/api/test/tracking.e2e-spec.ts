@@ -8,6 +8,7 @@ import type {
   JobAccepted,
   MatchDetail,
   MatchesPage,
+  PlayersOverview,
   SyncResult,
 } from '@repo/contracts';
 import { PrismaClient } from '@repo/db';
@@ -229,6 +230,39 @@ describe('Tracking a player (e2e)', () => {
 
     const stats = await get<AccountStats>(`/accounts/${accountId}/stats`);
     expect(stats.totalGames).toBe(5);
+  });
+
+  it("gives the home page the player's record and latest games", async () => {
+    const overview = await get<PlayersOverview>(
+      `/accounts/overview?ids=${accountId},not-an-account`,
+    );
+
+    expect(overview.players).toHaveLength(1);
+    expect(overview.players[0]).toMatchObject({
+      account: { id: accountId, gameName: PLAYER.gameName },
+      totalGames: 5,
+      wins: 4,
+      losses: 1,
+      winRatePercent: 80,
+      lastGame: { matchId: 'NA1_1004' },
+    });
+    expect(overview.latestGames.map((g) => g.matchId)).toEqual([
+      'NA1_1004',
+      'NA1_1003',
+      'NA1_1002',
+      'NA1_1001',
+      'NA1_1000',
+    ]);
+    expect(overview.latestGames.every((g) => g.accountId === accountId)).toBe(
+      true,
+    );
+    // Arena games carry the player's placement; others don't.
+    const arena = overview.latestGames.find((g) => g.matchId === 'NA1_1002');
+    expect(arena?.placement).toBe(1);
+    expect(overview.latestGames[0].placement).toBeNull();
+
+    const tooMany = Array.from({ length: 21 }, (_, i) => `a${i}`).join(',');
+    await http().get(`/accounts/overview?ids=${tooMany}`).expect(400);
   });
 
   it('answers 404 for a Riot ID that Riot does not know', async () => {

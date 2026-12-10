@@ -1,56 +1,113 @@
 "use client";
 
+import { useState } from "react";
+import type { ChampionStats } from "@repo/contracts";
+import { formatPercent } from "@/lib/format";
 import { useChampions } from "@/lib/queries";
-import { useStaticData } from "../static-data";
+import { ChampionIcon, useChampionName } from "../game-icons";
+
+// Champions shown before "Show all".
+const TOP = 6;
 
 // Games and win rate per champion, most played first.
 export function ChampionTable({ accountId }: { accountId: string }) {
   const champions = useChampions(accountId);
-  const { champions: names } = useStaticData();
+  const [showAll, setShowAll] = useState(false);
   const rows = champions.data?.champions ?? [];
+  const shown = showAll ? rows : rows.slice(0, TOP);
+
+  const head =
+    "pb-2 text-[11px] font-semibold tracking-[0.04em] text-rose uppercase";
 
   return (
-    <>
-      <h2 className="text-lg font-medium">Champions</h2>
+    <section
+      aria-labelledby="champions"
+      className="rounded-2xl border border-line bg-surface px-5 pt-5 pb-3"
+    >
+      <h2 id="champions" className="mb-3 font-display text-[17px] font-semibold">
+        Champions
+      </h2>
 
-      <div className="mt-3 overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead className="text-left">
-            <tr className="border-b">
-              <th className="py-2 pr-3">Champion</th>
-              <th className="py-2 pr-3">Games</th>
-              <th className="py-2 pr-3">Wins</th>
-              <th className="py-2 pr-3">Losses</th>
-              <th className="py-2 pr-3">Win Rate</th>
+      {rows.length === 0 ? (
+        <p className="pb-2 text-rose">
+          {champions.isPending
+            ? "Loading…"
+            : champions.isError
+              ? champions.error.message
+              : "No games stored yet."}
+        </p>
+      ) : (
+        <table className="w-full border-separate border-spacing-0 text-[13px]">
+          <thead>
+            <tr>
+              <th scope="col" className={`${head} w-[38%] text-left`}>
+                Champion
+              </th>
+              <th scope="col" className={`${head} w-[14%] text-right`}>
+                Games
+              </th>
+              <th scope="col" className={`${head} w-[20%] text-right`}>
+                W / L
+              </th>
+              <th scope="col" className={`${head} w-[28%] text-right`}>
+                Win rate
+              </th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((r) => (
-              <tr key={r.championId} className="border-b last:border-b-0">
-                <td className="py-2 pr-3">
-                  {names[r.championId]?.name ?? `Champion ${r.championId}`}
-                </td>
-                <td className="py-2 pr-3">{r.games}</td>
-                <td className="py-2 pr-3">{r.wins}</td>
-                <td className="py-2 pr-3">{r.losses}</td>
-                <td className="py-2 pr-3">{r.winRatePercent.toFixed(2)}%</td>
-              </tr>
+            {shown.map((row) => (
+              <ChampionRow key={row.championId} row={row} />
             ))}
-
-            {rows.length === 0 && (
-              <tr>
-                <td className="py-3 text-neutral-600" colSpan={5}>
-                  {champions.isPending
-                    ? "Loading…"
-                    : champions.isError
-                      ? champions.error.message
-                      : "No champion data returned."}
-                </td>
-              </tr>
-            )}
           </tbody>
         </table>
-      </div>
-    </>
+      )}
+
+      {rows.length > TOP && (
+        <button
+          type="button"
+          onClick={() => setShowAll((v) => !v)}
+          aria-expanded={showAll}
+          className="mt-2 w-full cursor-pointer py-2.5 text-center text-[13px] font-semibold text-blush hover:text-white"
+        >
+          {showAll ? `Show top ${TOP}` : `Show all ${rows.length} champions`}
+        </button>
+      )}
+    </section>
+  );
+}
+
+function ChampionRow({ row }: { row: ChampionStats }) {
+  const name = useChampionName(row.championId);
+  const strong = row.winRatePercent >= 50;
+  const cell = "border-t border-divider py-2 align-middle";
+
+  return (
+    <tr>
+      <th scope="row" className={`${cell} text-left font-semibold`}>
+        <span className="flex items-center gap-2.5">
+          <ChampionIcon championId={row.championId} size={28} />
+          <span className="truncate">{name}</span>
+        </span>
+      </th>
+      <td className={`${cell} text-right`}>{row.games}</td>
+      <td className={`${cell} text-right whitespace-nowrap text-rose`}>
+        {row.wins} / {row.losses}
+      </td>
+      <td className={`${cell} text-right`}>
+        <span className="flex flex-col items-end gap-1">
+          <span
+            className={`font-semibold ${strong ? "text-blush" : "text-rose"}`}
+          >
+            {formatPercent(row.winRatePercent)}
+          </span>
+          <span className="h-1 w-14 overflow-hidden rounded-sm bg-line">
+            <span
+              className={`block h-full ${strong ? "bg-blush" : "bg-plum"}`}
+              style={{ width: `${row.winRatePercent}%` }}
+            />
+          </span>
+        </span>
+      </td>
+    </tr>
   );
 }

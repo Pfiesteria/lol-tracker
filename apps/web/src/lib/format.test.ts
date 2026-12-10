@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatAverage,
   formatCompact,
   formatDuration,
+  formatPercent,
   formatNumber,
   formatRelativeTime,
   formatTimeAgo,
   kdaRatio,
   ordinal,
-  toPossessive,
+  countOf,
 } from "./format";
 
 const now = Date.parse("2026-12-09T12:00:00Z");
@@ -50,9 +52,12 @@ describe("format", () => {
     expect(formatCompact(null)).toBe("–");
   });
 
-  it("forms possessives", () => {
-    expect(toPossessive("Ahri")).toBe("Ahri's");
-    expect(toPossessive("Zeus")).toBe("Zeus'");
+  it("counts things", () => {
+    expect(countOf(1, "game")).toBe("1 game");
+    expect(countOf(4, "game")).toBe("4 games");
+    expect(countOf(0, "game")).toBe("0 games");
+    expect(countOf(1, "loss", "losses")).toBe("1 loss");
+    expect(countOf(2, "loss", "losses")).toBe("2 losses");
   });
 
   it.each([
@@ -67,5 +72,19 @@ describe("format", () => {
     [22, "22nd"],
   ])("writes %i as %s", (n, text) => {
     expect(ordinal(n)).toBe(text);
+  });
+});
+
+describe("percentages and averages", () => {
+  it("shows a percentage to one decimal, without a trailing zero", () => {
+    expect(formatPercent(54.81)).toBe("54.8%");
+    expect(formatPercent(75)).toBe("75%");
+    expect(formatPercent(66.666)).toBe("66.7%");
+    expect(formatPercent(0)).toBe("0%");
+  });
+
+  it("shows an average to one decimal", () => {
+    expect(formatAverage(7.43)).toBe("7.4");
+    expect(formatAverage(5)).toBe("5.0");
   });
 });

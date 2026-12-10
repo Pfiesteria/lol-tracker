@@ -1,25 +1,47 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
+/* The palette: #EABFCB, #C191A1, #A4508B, #5F0A87 and #2F004F, as a dark
+   theme. Text pairs are checked for contrast: rose on surface is 6.3:1,
+   white on plum 5.1:1. */
+@theme {
+  --color-page: #1e0033;
+  --color-surface: #2f004f;
+  --color-raised: #3b0a60;
+  --color-line: #4a1572;
+  --color-divider: #3f0d63;
+  --color-deep: #5f0a87;
+  --color-plum: #a4508b;
+  --color-plum-bright: #b5639c;
+  --color-rose: #c191a1;
+  --color-blush: #eabfcb;
+  --color-ink: #fff5f8;
+  --color-highlight: #4b1670;
+
+  /* Match results: a win is lighter than a loss, as well as labelled. */
+  --color-win: #43105e;
+  --color-win-line: #6a2a7e;
+  --color-loss: #24003d;
+  --color-loss-line: #3a1257;
+  --color-remake: #2a0745;
+  --color-remake-ink: #e2d3e7;
 }
 
+/* next/font sets these variables on <html>. */
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-open-sans);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-space-grotesk), var(--font-inter), sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
+@layer base {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    color-scheme: dark;
   }
-}
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: var(--font-open-sans), sans-serif;
+  a {
+    @apply text-blush;
+  }
+
+  a:hover {
+    @apply text-white;
+  }
 }

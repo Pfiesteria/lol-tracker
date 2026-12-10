@@ -18,6 +18,7 @@ import type {
   JobAccepted,
   JobStatus,
   MatchesPage,
+  PlayersOverview,
 } from '@repo/contracts';
 import {
   CreateAccountDto,
@@ -28,6 +29,7 @@ import {
   LoadMoreMatchesQueryDto,
   MatchesQueryDto,
 } from './dto/matches-query.dto';
+import { OverviewQueryDto } from './dto/overview-query.dto';
 import { AccountsService } from './accounts.service';
 import { StatsService } from '../stats/stats.service';
 import { MatchesService } from '../matches/matches.service';
@@ -37,6 +39,9 @@ import { SyncJobsService } from '../sync-jobs/sync-jobs.service';
 // Every request reaches the API from the Next.js server, so these are shared
 // across all users rather than per client.
 const RIOT_ROUTE_THROTTLE = { default: { limit: 30, ttl: 60_000 } };
+
+// How many of the players' newest games the home page lists.
+const LATEST_GAMES = 6;
 
 @ApiTags('accounts')
 @Controller('accounts')
@@ -84,6 +89,39 @@ export class AccountsController {
     @Query() { gameName, tagLine }: LookupAccountQueryDto,
   ): Promise<AccountDetails> {
     return this.accounts.findByRiotId(gameName, tagLine);
+  }
+
+  // The home page's figures for the players a browser remembers: each one's
+  // record and newest game, and their latest games together. Reads the
+  // database only. Declared before `:id`, like `lookup`.
+  @Get('overview')
+  async getOverview(
+    @Query() { ids }: OverviewQueryDto,
+  ): Promise<PlayersOverview> {
+    const accounts = await this.accounts.findMany(ids);
+    const puuids = accounts.map((a) => a.puuid);
+    const [records, lastGames, latest] = await Promise.all([
+      this.stats.records(puuids),
+      this.matches.lastGames(puuids),
+      this.matches.latestFor(puuids, LATEST_GAMES),
+    ]);
+
+    const idByPuuid = new Map(accounts.map((a) => [a.puuid, a.id]));
+    return {
+      players: accounts.map((account) => ({
+        account,
+        totalGames: 0,
+        wins: 0,
+        losses: 0,
+        winRatePercent: 0,
+        ...records.get(account.puuid),
+        lastGame: lastGames.get(account.puuid) ?? null,
+      })),
+      latestGames: latest.flatMap(({ puuid, game }) => {
+        const accountId = idByPuuid.get(puuid);
+        return accountId ? [{ ...game, accountId }] : [];
+      }),
+    };
   }
 
   @Get(':id')
